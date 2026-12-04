@@ -1091,7 +1091,12 @@ public sealed class HttpServer : IAsyncDisposable
         // StopCoreAsync unbinds the listeners *before* it cancels — cancelling first would abort the
         // very requests it is trying to drain — and in that window a normal shutdown is
         // indistinguishable from a listener that died.
-        if (this.stopRequested || this.disposed)
+        //
+        // The flag alone is not enough either. This continuation can be queued rather than inlined,
+        // and then it can run after that stop has finished and the next start has cleared
+        // stopRequested. Loops that are no longer the server's own were stopped on purpose: the
+        // same identity rule RecoverFromListenerFaultAsync applies.
+        if (this.stopRequested || this.disposed || !ReferenceEquals(Volatile.Read(ref this.acceptLoops), loops))
             return;
 
         // Reading .Exception is also what marks the fault observed, so this must happen whatever we

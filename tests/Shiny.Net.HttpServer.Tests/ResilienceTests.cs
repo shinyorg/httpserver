@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using Microsoft.Extensions.Logging;
 using Shiny.Net.HttpServer.Transports;
 
 namespace Shiny.Net.HttpServer.Tests;
@@ -109,6 +111,35 @@ public class ResilienceTests
 
         Assert.True(built >= 2);
         Assert.True(server.IsRunning);
+    }
+
+    [Fact]
+    public async Task A_stopped_listener_reported_after_the_next_start_is_not_a_fault()
+    {
+        // OnListeningEnded runs as a continuation of the accept loops, and ExecuteSynchronously is
+        // only a hint: when the runtime queues it instead, it can run after the stop that ended
+        // those loops has finished and the next start has cleared stopRequested. A stop and start
+        // on resume does exactly that, and the stopped listener was then reported at error as one
+        // that died underneath a running server. The runtime decides when a queued continuation
+        // runs, so this hands OnListeningEnded the stopped loops itself, after the next start.
+        var logger = new RecordingLogger<HttpServer>();
+        var options = new HttpServerOptions { Port = 0, Address = IPAddress.Loopback };
+        await using var server = new HttpServer(options, loggerFactory: new RecordingLoggerFactory<HttpServer>(logger));
+        server.MapGet("/ping", ctx => ctx.Response.WriteAsync("pong"));
+
+        var acceptLoops = typeof(HttpServer).GetField("acceptLoops", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var onListeningEnded = typeof(HttpServer).GetMethod("OnListeningEnded", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await server.StartAsync(Token);
+        var stoppedLoops = (Task)acceptLoops.GetValue(server)!;
+        await server.StopAsync(Token);
+        await server.StartAsync(Token);
+
+        onListeningEnded.Invoke(server, [stoppedLoops]);
+
+        Assert.Empty(logger.At(LogLevel.Error));
+        Assert.True(server.IsRunning);
+        Assert.Equal("pong", await GetAsync(server));
     }
 
     [Fact]
