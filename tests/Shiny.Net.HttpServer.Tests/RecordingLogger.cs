@@ -41,3 +41,13 @@ sealed class RecordingLogger<T> : ILogger<T>
             return [.. this.entries.Where(x => x.Level == level)];
     }
 }
+
+/// <summary>Hands every category the one <see cref="RecordingLogger{T}"/>, for a type that takes a factory.</summary>
+sealed class RecordingLoggerFactory<T>(RecordingLogger<T> logger) : ILoggerFactory
+{
+    public ILogger CreateLogger(string categoryName) => logger;
+
+    public void AddProvider(ILoggerProvider provider) { }
+
+    public void Dispose() { }
+}
