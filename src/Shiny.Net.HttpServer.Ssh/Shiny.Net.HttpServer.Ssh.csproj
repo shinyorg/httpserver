@@ -17,7 +17,6 @@
 
   <ItemGroup>
     <PackageReference Include="SSH.NET" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,16 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <!-- Replaces the net10.0;net11.0 pair from src/Directory.Build.props with the platform slices
-             of each runtime. -->
-        <TargetFrameworks>net10.0;net10.0-android;net10.0-ios;net10.0-maccatalyst;net11.0;net11.0-android;net11.0-ios;net11.0-maccatalyst</TargetFrameworks>
+        <!-- Replaces the net11.0 from src/Directory.Build.props with net11.0 plus its platform slices. -->
+        <TargetFrameworks>net11.0;net11.0-android;net11.0-ios;net11.0-maccatalyst</TargetFrameworks>
 
         <RootNamespace>Shiny.Net.HttpServer.Mobile</RootNamespace>
         <Description>Mobile lifecycle for Shiny.Net.HttpServer, built on Shiny.Core — stops the server when the app is backgrounded and starts it again on resume, keeps it alive on Android through a foreground service, rebinds when the device changes network, and reports the manifest or bundle entries that otherwise fail silently. For iOS and Android, with or without MAUI.</Description>
 
-        <!-- .NET for Android 11 raised its floor to API 24; the net10.0 slice keeps 21. -->
-        <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('-android'))">21.0</SupportedOSPlatformVersion>
-        <SupportedOSPlatformVersion Condition="$(TargetFramework.StartsWith('net11.0-android'))">24.0</SupportedOSPlatformVersion>
+        <!-- .NET for Android 11's floor. -->
+        <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('-android'))">24.0</SupportedOSPlatformVersion>
         <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('-ios'))">15.0</SupportedOSPlatformVersion>
         <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('-maccatalyst'))">15.0</SupportedOSPlatformVersion>
     </PropertyGroup>
@@ -22,7 +20,7 @@
         <DefineConstants>$(DefineConstants);PLATFORM</DefineConstants>
 
         <!-- The foreground service type constants are annotated as API 29+, and this package's floor is
-             21 on net10.0 (24 on net11.0) so the lifecycle half works on older devices. Android below 29 ignores the type rather
+             24 so the lifecycle half works on older devices. Android below 29 ignores the type rather
              than rejecting it: ServiceCompat.startForeground drops the argument, and the service starts
              exactly as it did before types existed. So the call is safe on every version the package
              supports, and the analyzer has no way to express that. -->
@@ -35,8 +33,6 @@
 
     <ItemGroup>
         <PackageReference Include="Shiny.Core"/>
-        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions"/>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions"/>
     </ItemGroup>
 
     <ItemGroup>

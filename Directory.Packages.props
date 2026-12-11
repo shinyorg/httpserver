@@ -3,23 +3,8 @@
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
     </PropertyGroup>
-    <!-- Microsoft.Extensions.* track the runtime each slice targets: net11.0 builds take the 11.x
-         line, everything else (net10.0, and the netstandard2.0 generators) stays on 10.x. -->
-    <ItemGroup Condition="!$(TargetFramework.StartsWith('net11.0'))">
-        <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Configuration.CommandLine" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.10"/>
-        <PackageVersion Include="Microsoft.Extensions.Primitives" Version="10.0.10"/>
-    </ItemGroup>
-    <ItemGroup Condition="$(TargetFramework.StartsWith('net11.0'))">
+    <!-- Everything targets net11.0, so Microsoft.Extensions.* take the 11.x line. -->
+    <ItemGroup>
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0"/>
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0"/>
         <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.0"/>
@@ -32,28 +17,18 @@
         <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.0"/>
         <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.0"/>
         <PackageVersion Include="Microsoft.Extensions.Primitives" Version="11.0.0"/>
-        <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.0"/>
     </ItemGroup>
     <!-- Transitive pins, test-only today. NuGet.Protocol (the NuGet feed tests' client) brings
-         System.Security.Cryptography.Pkcs 8.0.1, which has known vulnerabilities; it follows the runtime
-         split like Microsoft.Extensions.*. Microsoft.Data.Sqlite 10.x (under Shiny.DocumentDb.Sqlite)
-         brings SQLitePCLRaw 2.1.11, whose bundled SQLite has a known vulnerability with no 2.x fix;
-         11.0 moves to SQLitePCLRaw 3 and targets net10.0, so both slices take it. -->
-    <ItemGroup Condition="!$(TargetFramework.StartsWith('net11.0'))">
-        <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.15"/>
-    </ItemGroup>
+         System.Security.Cryptography.Pkcs 8.0.1, which has known vulnerabilities. Microsoft.Data.Sqlite
+         10.x (under Shiny.DocumentDb.Sqlite) brings SQLitePCLRaw 2.1.11, whose bundled SQLite has a known
+         vulnerability with no 2.x fix; 11.0 moves to SQLitePCLRaw 3. -->
     <ItemGroup>
+        <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.0"/>
         <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0"/>
     </ItemGroup>
-    <!-- Shiny 7 is net11.0-only, so the Shiny packages follow the same split: net11.0 slices take
-         7.x, net10.0 slices stay on 6.x. Shiny.Net.Http carries the file-sync client's transfers
-         (background on iOS/Android, resumable, tus for uploads). -->
-    <ItemGroup Condition="!$(TargetFramework.StartsWith('net11.0'))">
-        <PackageVersion Include="Shiny.Core" Version="6.0.0"/>
-        <PackageVersion Include="Shiny.Net.Http" Version="6.0.0"/>
-        <PackageVersion Include="Shiny.Net.Discovery" Version="6.0.0"/>
-    </ItemGroup>
-    <ItemGroup Condition="$(TargetFramework.StartsWith('net11.0'))">
+    <!-- Shiny.Net.Http carries the file-sync client's transfers (background on iOS/Android, resumable,
+         tus for uploads). -->
+    <ItemGroup>
         <PackageVersion Include="Shiny.Core" Version="7.0.0"/>
         <PackageVersion Include="Shiny.Net.Http" Version="7.0.0"/>
         <PackageVersion Include="Shiny.Net.Discovery" Version="7.0.0"/>
@@ -77,7 +52,7 @@
         <!-- The mediator integration takes the published package rather than a project reference:
              this repo ships the HTTP-server side of it, and the mediator itself is versioned and
              released independently. -->
-        <PackageVersion Include="Shiny.Mediator" Version="6.10.0"/>
+        <PackageVersion Include="Shiny.Mediator" Version="7.0.0"/>
         <PackageVersion Include="ModelContextProtocol" Version="2.1.0"/>
 
         <!-- The NuGet feed's version rules. Deliberately only this one of NuGet's client packages:

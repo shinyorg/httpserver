@@ -3,9 +3,8 @@
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
 
   <PropertyGroup>
-    <!-- Every library ships for both the current LTS and the current STS runtime. The mobile package
-         replaces this with its platform slices. -->
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!-- Every library ships for net11.0. The mobile package replaces this with its platform slices. -->
+    <TargetFrameworks>net11.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 

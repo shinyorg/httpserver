@@ -16,6 +16,7 @@ static class MediatorEndpointEmitter
     const string Server = "global::Shiny.Net.HttpServer.HttpServer";
     const string Context = "global::Shiny.Net.HttpServer.HttpContext";
     const string Binder = "global::Shiny.Net.HttpServer.Endpoints.EndpointBinder";
+    const string FormExtensions = "global::Shiny.Net.HttpServer.Files.FormExtensions";
     const string Descriptor = "global::Shiny.Net.HttpServer.Endpoints.EndpointDescriptor";
     const string Dispatch = "global::Shiny.Net.HttpServer.Mediator.MediatorDispatch";
     const string Operation = "global::Shiny.Net.HttpServer.OpenApi.ApiOperation";
@@ -97,7 +98,9 @@ static class MediatorEndpointEmitter
         writer.Line($"static async ({Context} __ctx) =>");
         writer.OpenBrace();
 
-        if (endpoint.BindsFromBody)
+        if (endpoint.BodyMemberName is not null)
+            WriteBodyMemberBinding(writer, endpoint);
+        else if (endpoint.BindsFromBody)
             WriteBodyBinding(writer, endpoint);
         else
             WriteMemberBinding(writer, endpoint);
@@ -182,6 +185,109 @@ static class MediatorEndpointEmitter
         writer.Blank();
     }
 
+    /// <summary>
+    /// Reads only the contract's <c>[Body]</c> property from the request body - the shape the Shiny.Mediator
+    /// HTTP client sends - and fills the rest of the contract from the route, query string and headers.
+    /// </summary>
+    static void WriteBodyMemberBinding(CodeWriter writer, MediatorEndpointModel endpoint)
+    {
+        writer.Line($"{endpoint.BodyTypeFullyQualified} __bodyValue;");
+
+        if (endpoint.BodyFormEncoded)
+        {
+            // [Body(BodySerialization.FormUrlEncoded)]: a form is read field by field, anything else as
+            // JSON - which is what the Shiny.Mediator HTTP client actually sends today
+            writer.Line($"if ({FormExtensions}.HasFormContentType(__ctx.Request))");
+            writer.OpenBrace();
+            WriteFormBodyRead(writer, endpoint);
+            writer.CloseBrace();
+            writer.Line("else");
+            writer.OpenBrace();
+            WriteJsonBodyRead(writer, endpoint);
+            writer.CloseBrace();
+        }
+        else
+        {
+            WriteJsonBodyRead(writer, endpoint);
+        }
+        writer.Blank();
+
+        foreach (var member in endpoint.Members)
+            WriteMemberRead(writer, member);
+
+        var bodyInitializer = endpoint.BodyInConstructor
+            ? Array.Empty<string>()
+            : new[] { $"{endpoint.BodyMemberName} = __bodyValue" };
+
+        var initializers = bodyInitializer
+            .Concat(endpoint.Members
+                .Where(m => !m.IsConstructorParameter)
+                .Select(m => $"{m.MemberName} = __m_{m.MemberName}"))
+            .ToArray();
+
+        var construction = $"new {endpoint.ContractFullyQualified}({string.Join(", ", endpoint.BodyConstructorArguments)})";
+
+        if (initializers.Length > 0)
+            construction += $" {{ {string.Join(", ", initializers)} }}";
+
+        writer.Line($"var __request = {construction};");
+        writer.Blank();
+    }
+
+    static void WriteJsonBodyRead(CodeWriter writer, MediatorEndpointModel endpoint)
+    {
+        writer.Line($"var __body = await {Binder}");
+        writer.Indent();
+        writer.Line($".TryReadBodyAsync<{endpoint.BodyTypeFullyQualified}>(__ctx)");
+        writer.Line(".ConfigureAwait(false);");
+        writer.Outdent();
+
+        writer.Line("if (!__body.Success || __body.Value is null)");
+        writer.OpenBrace();
+        writer.Line($"await {Binder}");
+        writer.Indent();
+        writer.Line($".BodyReadFailedAsync(__ctx, \"{LowerFirstChar(endpoint.BodyMemberName!)}\", __body.Status, \"{endpoint.ContractDisplay}\")");
+        writer.Line(".ConfigureAwait(false);");
+        writer.Outdent();
+        writer.Line("return;");
+        writer.CloseBrace();
+        writer.Line("__bodyValue = __body.Value;");
+    }
+
+    /// <summary>Builds the body type from form fields, one member per field, read like a query string.</summary>
+    static void WriteFormBodyRead(CodeWriter writer, MediatorEndpointModel endpoint)
+    {
+        writer.Line($"var __form = await {FormExtensions}");
+        writer.Indent();
+        writer.Line(".ReadFormAsync(__ctx.Request, cancellationToken: __ctx.RequestAborted)");
+        writer.Line(".ConfigureAwait(false);");
+        writer.Outdent();
+        writer.Blank();
+
+        foreach (var member in endpoint.BodyFormMembers)
+            WriteMemberRead(writer, member, "__f_", "__form");
+
+        var arguments = endpoint.BodyFormMembers
+            .Where(m => m.IsConstructorParameter)
+            .Select(m => $"__f_{m.MemberName}")
+            .ToArray();
+
+        var initializers = endpoint.BodyFormMembers
+            .Where(m => !m.IsConstructorParameter)
+            .Select(m => $"{m.MemberName} = __f_{m.MemberName}")
+            .ToArray();
+
+        var construction = $"new {endpoint.BodyTypeFullyQualified}({string.Join(", ", arguments)})";
+
+        if (initializers.Length > 0)
+            construction += $" {{ {string.Join(", ", initializers)} }}";
+
+        writer.Line($"__bodyValue = {construction};");
+    }
+
+    static string LowerFirstChar(string value)
+        => value.Length == 0 ? value : char.ToLowerInvariant(value[0]) + value.Substring(1);
+
     static void WriteMemberBinding(CodeWriter writer, MediatorEndpointModel endpoint)
     {
         foreach (var member in endpoint.Members)
@@ -213,15 +319,23 @@ static class MediatorEndpointEmitter
     /// because a 400 for a bad <c>?page=x</c> should read the same whichever tier produced it.
     /// </para>
     /// </summary>
-    static void WriteMemberRead(CodeWriter writer, MediatorMemberModel member)
+    static void WriteMemberRead(CodeWriter writer, MediatorMemberModel member, string prefix = "__m_", string? form = null)
     {
-        var name = "__m_" + member.MemberName;
+        var name = prefix + member.MemberName;
+        var rawName = prefix + "raw_" + member.MemberName;
 
-        var raw = member.Source == BindingSource.Route
-            ? $"__ctx.Request.RouteValues[\"{member.BindingKey}\"]"
-            : $"__ctx.Request.Query.GetFirst(\"{member.BindingKey}\")";
+        var raw = form is not null
+            ? $"{form}.GetFirst(\"{member.BindingKey}\")"
+            : member.Source switch
+            {
+                BindingSource.Route => $"__ctx.Request.RouteValues[\"{member.BindingKey}\"]",
+                BindingSource.Header => $"__ctx.Request.Headers.GetFirst(\"{member.BindingKey}\")",
+                _ => $"__ctx.Request.Query.GetFirst(\"{member.BindingKey}\")"
+            };
 
-        var multi = $"__ctx.Request.Query[\"{member.BindingKey}\"]";
+        var multi = form is not null
+            ? $"{form}[\"{member.BindingKey}\"]"
+            : $"__ctx.Request.Query[\"{member.BindingKey}\"]";
 
         switch (member.ScalarKind)
         {
@@ -233,7 +347,7 @@ static class MediatorEndpointEmitter
             case ScalarKind.ParsableArray:
                 writer.Line($"if (!{Binder}.TryBindArray<{member.ElementTypeFullyQualified}>({multi}, out var {name}))");
                 writer.OpenBrace();
-                WriteBindFailure(writer, member);
+                WriteBindFailure(writer, member, form is not null);
                 writer.Line("return;");
                 writer.CloseBrace();
                 writer.Blank();
@@ -242,7 +356,7 @@ static class MediatorEndpointEmitter
             case ScalarKind.NullableParsable:
                 writer.Line($"if (!{Binder}.TryBindNullable<{member.ElementTypeFullyQualified}>({raw}, out var {name}))");
                 writer.OpenBrace();
-                WriteBindFailure(writer, member);
+                WriteBindFailure(writer, member, form is not null);
                 writer.Line("return;");
                 writer.CloseBrace();
                 writer.Blank();
@@ -251,37 +365,37 @@ static class MediatorEndpointEmitter
             case ScalarKind.NullableEnum:
                 writer.Line($"if (!{Binder}.TryBindNullableEnum<{member.ElementTypeFullyQualified}>({raw}, out var {name}))");
                 writer.OpenBrace();
-                WriteBindFailure(writer, member);
+                WriteBindFailure(writer, member, form is not null);
                 writer.Line("return;");
                 writer.CloseBrace();
                 writer.Blank();
                 return;
 
             case ScalarKind.String:
-                writer.Line($"var __raw_{member.MemberName} = {raw};");
+                writer.Line($"var {rawName} = {raw};");
                 if (member.DefaultLiteral is { } stringDefault)
                 {
                     writer.Line(stringDefault == "default"
-                        ? $"{member.TypeFullyQualified}? {name} = __raw_{member.MemberName};"
-                        : $"var {name} = __raw_{member.MemberName} ?? {stringDefault};");
+                        ? $"{member.TypeFullyQualified}? {name} = {rawName};"
+                        : $"var {name} = {rawName} ?? {stringDefault};");
                 }
                 else
                 {
-                    writer.Line($"if (__raw_{member.MemberName} is null)");
+                    writer.Line($"if ({rawName} is null)");
                     writer.OpenBrace();
-                    WriteBindFailure(writer, member);
+                    WriteBindFailure(writer, member, form is not null);
                     writer.Line("return;");
                     writer.CloseBrace();
-                    writer.Line($"var {name} = __raw_{member.MemberName};");
+                    writer.Line($"var {name} = {rawName};");
                 }
                 writer.Blank();
                 return;
 
             default:
                 var bind = member.ScalarKind == ScalarKind.Enum ? "TryBindEnum" : "TryBind";
-                writer.Line($"var __raw_{member.MemberName} = {raw};");
+                writer.Line($"var {rawName} = {raw};");
                 writer.Line($"{member.TypeFullyQualified} {name};");
-                writer.Line($"if (__raw_{member.MemberName} is null)");
+                writer.Line($"if ({rawName} is null)");
                 writer.OpenBrace();
                 if (member.DefaultLiteral is { } scalarDefault)
                 {
@@ -289,13 +403,13 @@ static class MediatorEndpointEmitter
                 }
                 else
                 {
-                    WriteBindFailure(writer, member);
+                    WriteBindFailure(writer, member, form is not null);
                     writer.Line("return;");
                 }
                 writer.CloseBrace();
-                writer.Line($"else if (!{Binder}.{bind}<{member.TypeFullyQualified}>(__raw_{member.MemberName}, out {name}))");
+                writer.Line($"else if (!{Binder}.{bind}<{member.TypeFullyQualified}>({rawName}, out {name}))");
                 writer.OpenBrace();
-                WriteBindFailure(writer, member);
+                WriteBindFailure(writer, member, form is not null);
                 writer.Line("return;");
                 writer.CloseBrace();
                 writer.Blank();
@@ -303,9 +417,14 @@ static class MediatorEndpointEmitter
         }
     }
 
-    static void WriteBindFailure(CodeWriter writer, MediatorMemberModel member)
+    static void WriteBindFailure(CodeWriter writer, MediatorMemberModel member, bool fromForm = false)
     {
-        var source = member.Source == BindingSource.Route ? "Route" : "Query";
+        var source = fromForm ? "Form" : member.Source switch
+        {
+            BindingSource.Route => "Route",
+            BindingSource.Header => "Header",
+            _ => "Query"
+        };
 
         writer.Line($"await {Binder}");
         writer.Indent();
@@ -423,7 +542,12 @@ static class MediatorEndpointEmitter
             writer.OpenBrace();
             foreach (var member in endpoint.Members)
             {
-                var location = member.Source == BindingSource.Route ? "Path" : "Query";
+                var location = member.Source switch
+                {
+                    BindingSource.Route => "Path",
+                    BindingSource.Header => "Header",
+                    _ => "Query"
+                };
 
                 writer.Line(
                     $"new() {{ Name = \"{member.BindingKey}\", In = {Location}.{location}, " +
@@ -434,7 +558,9 @@ static class MediatorEndpointEmitter
         }
 
         if (endpoint.BindsFromBody)
-            writer.Line($"RequestBody = new() {{ Type = typeof({endpoint.ContractFullyQualified}) }},");
+            writer.Line(endpoint.BodyFormEncoded
+                ? $"RequestBody = new() {{ Type = typeof({endpoint.BodyTypeFullyQualified}), ContentType = \"application/x-www-form-urlencoded\" }},"
+                : $"RequestBody = new() {{ Type = typeof({endpoint.BodyTypeFullyQualified ?? endpoint.ContractFullyQualified}) }},");
 
         writer.Line("Responses =");
         writer.OpenBrace();

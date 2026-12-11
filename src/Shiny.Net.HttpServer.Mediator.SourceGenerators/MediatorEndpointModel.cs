@@ -48,6 +48,24 @@ sealed record MediatorEndpointModel(
     // True for POST/PUT/PATCH, where the contract is deserialized from the request body.
     bool BindsFromBody,
 
+    // The contract's [Body] property (Shiny.Mediator.Http) when it has one: only that property is read
+    // from the body, and Members carries what comes from the route, query and headers. Null when the
+    // whole contract is the body.
+    string? BodyMemberName,
+    string? BodyTypeFullyQualified,
+
+    // For a [Body] contract: the constructor arguments in order (__body.Value, __m_{name}, or a default for a
+    // parameter the client never sends), and whether the body went in through the constructor rather than
+    // an object initializer. Empty / false otherwise.
+    EquatableArray<string> BodyConstructorArguments,
+    bool BodyInConstructor,
+
+    // [Body(BodySerialization.FormUrlEncoded)]: the body type's own members, each read from a form field
+    // when the request is a form. A JSON request is still read as JSON, because that is what the
+    // Shiny.Mediator HTTP client sends. Constructor members come first, in parameter order.
+    bool BodyFormEncoded,
+    EquatableArray<MediatorMemberModel> BodyFormMembers,
+
     // Route tokens applied over a body-bound contract, e.g. the {id} in PUT /widgets/{id}.
     // Empty for everything else.
     EquatableArray<MediatorMemberModel> RouteOverrides,
@@ -55,7 +73,7 @@ sealed record MediatorEndpointModel(
     // True when RouteOverrides are applied with a with expression.
     bool ContractIsRecord,
 
-    // Members bound from the route and query string. Empty when body-bound.
+    // Members bound from the route, query string and headers. Empty when the whole contract is the body.
     EquatableArray<MediatorMemberModel> Members,
 
     string? OperationId,

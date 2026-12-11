@@ -45,6 +45,60 @@ public enum Sharpness { Blunt, Keen }
 
 public record MeasureGadget(Sharpness Sharpness, int? Depth, string[] Tags) : IRequest<string>;
 
+public record GadgetReview(int Stars, string Text);
+
+// The shape a Shiny.Mediator HTTP client contract has: only [Body] travels in the body, the
+// rest on the URL and in headers.
+public class ReviewGadget : IRequest<string>
+{
+    public int Id { get; set; }
+
+    [Shiny.Mediator.Http.Query]
+    public string? Source { get; set; }
+
+    [Shiny.Mediator.Http.Header("X-Reviewer")]
+    public string? Reviewer { get; set; }
+
+    [Shiny.Mediator.Http.Body]
+    public GadgetReview Review { get; set; } = null!;
+}
+
+// The same shape as a positional record: the body, route token and header come in through the
+// constructor, a [Query] property through an initializer, and Note is never sent so it keeps its default.
+public record RateGadget(
+    int Id,
+    [property: Shiny.Mediator.Http.Header("X-Reviewer")] string Reviewer,
+    [property: Shiny.Mediator.Http.Body] GadgetReview Review,
+    string? Note = null
+) : IRequest<string>
+{
+    [Shiny.Mediator.Http.Query]
+    public string? Source { get; init; }
+}
+
+// A form-encoded [Body]: read from form fields when the request is a form, from JSON otherwise.
+public record GadgetNote(string Text, int Priority, [property: JsonPropertyName("tag_list")] string[]? Tags = null)
+{
+    public bool? Pinned { get; init; }
+}
+
+public class NoteGadget : IRequest<string>
+{
+    public int Id { get; set; }
+
+    [Shiny.Mediator.Http.Body(Shiny.Mediator.Http.BodySerialization.FormUrlEncoded)]
+    public GadgetNote Note { get; set; } = null!;
+}
+
+// A [Body] that is the contract itself still reads the whole contract.
+public class TagGadget : IRequest<string>
+{
+    public string Tag { get; set; } = "";
+
+    [Shiny.Mediator.Http.Body, JsonIgnore]
+    public TagGadget Self => this;
+}
+
 [MediatorHttpGroup("/api/gadgets", Tags = ["Gadgets"], Summary = "Gadget operations")]
 public class GadgetHandlers :
     IRequestHandler<GetGadget, Gadget>,
@@ -52,6 +106,10 @@ public class GadgetHandlers :
     IRequestHandler<CreateGadget, Gadget>,
     IRequestHandler<RenameGadget, Gadget>,
     IRequestHandler<MeasureGadget, string>,
+    IRequestHandler<ReviewGadget, string>,
+    IRequestHandler<RateGadget, string>,
+    IRequestHandler<NoteGadget, string>,
+    IRequestHandler<TagGadget, string>,
     ICommandHandler<DeleteGadget>,
     ICommandHandler<ArchiveGadget>,
     IStreamRequestHandler<WatchGadgets, Gadget>
@@ -79,6 +137,28 @@ public class GadgetHandlers :
     [MediatorHttpPut("/{id:int}")]
     public Task<Gadget> Handle(RenameGadget request, IMediatorContext context, CancellationToken ct)
         => Task.FromResult(new Gadget(request.Id, request.Name));
+
+    [MediatorHttpPost("/{id:int}/reviews")]
+    public Task<string> Handle(ReviewGadget request, IMediatorContext context, CancellationToken ct)
+        => Task.FromResult(
+            $"{request.Id}|{request.Source ?? "null"}|{request.Reviewer ?? "null"}|{request.Review.Stars}|{request.Review.Text}"
+        );
+
+    [MediatorHttpPost("/{id:int}/ratings")]
+    public Task<string> Handle(RateGadget request, IMediatorContext context, CancellationToken ct)
+        => Task.FromResult(
+            $"{request.Id}|{request.Source ?? "null"}|{request.Reviewer}|{request.Review.Stars}|{request.Review.Text}|{request.Note ?? "null"}"
+        );
+
+    [MediatorHttpPost("/{id:int}/notes")]
+    public Task<string> Handle(NoteGadget request, IMediatorContext context, CancellationToken ct)
+        => Task.FromResult(
+            $"{request.Id}|{request.Note.Text}|{request.Note.Priority}|{string.Join(",", request.Note.Tags ?? [])}|{request.Note.Pinned?.ToString() ?? "null"}"
+        );
+
+    [MediatorHttpPost("/tags")]
+    public Task<string> Handle(TagGadget request, IMediatorContext context, CancellationToken ct)
+        => Task.FromResult("tag-" + request.Tag);
 
     [MediatorHttpGet("/measure")]
     public Task<string> Handle(MeasureGadget request, IMediatorContext context, CancellationToken ct)
@@ -148,6 +228,9 @@ public record OpenGadget : IRequest<Gadget>;
 [JsonSerializable(typeof(IReadOnlyList<Gadget>))]
 [JsonSerializable(typeof(CreateGadget))]
 [JsonSerializable(typeof(RenameGadget))]
+[JsonSerializable(typeof(GadgetReview))]
+[JsonSerializable(typeof(GadgetNote))]
+[JsonSerializable(typeof(TagGadget))]
 [JsonSerializable(typeof(string))]
 public partial class MediatorTestJson : JsonSerializerContext;
 
@@ -168,6 +251,10 @@ public class MediatorEndpointTests
             .AddScoped<IRequestHandler<CreateGadget, Gadget>, GadgetHandlers>()
             .AddScoped<IRequestHandler<RenameGadget, Gadget>, GadgetHandlers>()
             .AddScoped<IRequestHandler<MeasureGadget, string>, GadgetHandlers>()
+            .AddScoped<IRequestHandler<ReviewGadget, string>, GadgetHandlers>()
+            .AddScoped<IRequestHandler<RateGadget, string>, GadgetHandlers>()
+            .AddScoped<IRequestHandler<NoteGadget, string>, GadgetHandlers>()
+            .AddScoped<IRequestHandler<TagGadget, string>, GadgetHandlers>()
             .AddScoped<ICommandHandler<DeleteGadget>, GadgetHandlers>()
             .AddScoped<ICommandHandler<ArchiveGadget>, GadgetHandlers>()
             .AddScoped<IStreamRequestHandler<WatchGadgets, Gadget>, GadgetHandlers>()
@@ -250,6 +337,180 @@ public class MediatorEndpointTests
 
         response.EnsureSuccessStatusCode();
         Assert.Equal("""{"id":99,"name":"from-body"}""", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    /// <summary>
+    /// A Shiny.Mediator HTTP client posts only the [Body] property, with the route token, [Query] and
+    /// [Header] members on the URL and headers - the endpoint has to read the same shape back.
+    /// </summary>
+    [Fact]
+    public async Task Reads_only_the_body_property_of_a_mediator_http_contract()
+    {
+        await using var server = await StartAsync();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/gadgets/7/reviews?Source=app")
+        {
+            Content = new StringContent("""{"stars":5,"text":"sharp"}""", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("X-Reviewer", "ann");
+
+        var response = await server.Client.SendAsync(request, Token);
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"7|app|ann|5|sharp\"", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Fact]
+    public async Task Leaves_optional_query_and_header_members_null_when_absent()
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/3/reviews",
+            new StringContent("""{"stars":1,"text":"dull"}""", Encoding.UTF8, "application/json"),
+            Token
+        );
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"3|null|null|1|dull\"", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Fact]
+    public async Task Rejects_a_missing_body_property()
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/3/reviews",
+            new StringContent("", Encoding.UTF8, "application/json"),
+            Token
+        );
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    /// <summary>
+    /// Shiny.Mediator's HTTP client takes positional records with <c>[property: Body]</c>, which have no
+    /// parameterless constructor - the endpoint builds them through the constructor instead.
+    /// </summary>
+    [Fact]
+    public async Task Builds_a_positional_record_mediator_http_contract_through_its_constructor()
+    {
+        await using var server = await StartAsync();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/gadgets/9/ratings?Source=web")
+        {
+            Content = new StringContent("""{"stars":4,"text":"keen"}""", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("X-Reviewer", "bo");
+
+        var response = await server.Client.SendAsync(request, Token);
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"9|web|bo|4|keen|null\"", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Fact]
+    public async Task Rejects_a_positional_record_contract_missing_a_required_header()
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/9/ratings",
+            new StringContent("""{"stars":4,"text":"keen"}""", Encoding.UTF8, "application/json"),
+            Token
+        );
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Reads_a_form_encoded_body_property_from_form_fields()
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/4/notes",
+            new FormUrlEncodedContent([
+                new("text", "oil it"),
+                new("priority", "2"),
+                new("tag_list", "a"),
+                new("tag_list", "b"),
+                new("pinned", "true")
+            ]),
+            Token
+        );
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"4|oil it|2|a,b|True\"", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Fact]
+    public async Task Reads_a_form_encoded_body_property_from_multipart_form_fields()
+    {
+        await using var server = await StartAsync();
+
+        using var content = new MultipartFormDataContent
+        {
+            { new StringContent("hone it"), "text" },
+            { new StringContent("1"), "priority" }
+        };
+
+        var response = await server.Client.PostAsync("/api/gadgets/4/notes", content, Token);
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"4|hone it|1||null\"", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    /// <summary>
+    /// The Shiny.Mediator HTTP client sends every [Body] as JSON, whatever its BodySerialization says,
+    /// so a form-encoded body still has to read a JSON request.
+    /// </summary>
+    [Fact]
+    public async Task Reads_a_form_encoded_body_property_sent_as_json()
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/5/notes",
+            new StringContent("""{"text":"wipe","priority":3,"tag_list":["x"]}""", Encoding.UTF8, "application/json"),
+            Token
+        );
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"5|wipe|3|x|null\"", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Theory]
+    [InlineData("text=oil")]
+    [InlineData("text=oil&priority=high")]
+    public async Task Rejects_a_form_encoded_body_with_a_missing_or_invalid_field(string form)
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/4/notes",
+            new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded"),
+            Token
+        );
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("form field 'Priority'", await response.Content.ReadAsStringAsync(Token));
+    }
+
+    [Fact]
+    public async Task Reads_the_whole_contract_when_the_body_property_is_the_contract()
+    {
+        await using var server = await StartAsync();
+
+        var response = await server.Client.PostAsync(
+            "/api/gadgets/tags",
+            new StringContent("""{"tag":"blue"}""", Encoding.UTF8, "application/json"),
+            Token
+        );
+
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("\"tag-blue\"", await response.Content.ReadAsStringAsync(Token));
     }
 
     /// <summary>

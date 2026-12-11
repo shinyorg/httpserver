@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<!-- samples/Directory.Build.props sets a single net10.0 TargetFramework for the console samples.
+		<!-- samples/Directory.Build.props sets a single net11.0 TargetFramework for the console samples.
 		     A MAUI head multi-targets instead, so that one is cleared here. MAUI 11 only. -->
 		<TargetFramework></TargetFramework>
 		<TargetFrameworks>net11.0-android</TargetFrameworks>

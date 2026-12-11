@@ -102,4 +102,22 @@ static class MediatorDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true
     );
+
+    public static readonly DiagnosticDescriptor UnbindableBodyProperty = new(
+        "SWM011",
+        "Contract with a [Body] property cannot be built",
+        "'{0}' marks '{1}' as its [Body], so the generated endpoint reads only that property from the request body and builds the contract itself. That needs a public or internal constructor, and either a constructor parameter named '{1}' or a public or internal setter (set or init) on '{1}'.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
+
+    public static readonly DiagnosticDescriptor UnbindableFormBodyMember = new(
+        "SWM012",
+        "Form-encoded [Body] member cannot be read from a form field",
+        "'{0}' marks '{1}' as a form-encoded [Body] (BodySerialization.FormUrlEncoded), so each of its members is read from a form field, but '{2}' is of type '{3}', which a form field cannot become. Give it a type that implements IParsable<T> (or a string, enum or array of those), or send the body as JSON.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
 }

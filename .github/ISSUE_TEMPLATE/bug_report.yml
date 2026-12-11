@@ -37,7 +37,7 @@ body:
     id: dotnet
     attributes:
       label: .NET / Runtime Version
-      description: e.g. net10.0, net10.0-android, and whether you are running Native AOT / trimming.
+      description: e.g. net11.0, net11.0-android, and whether you are running Native AOT / trimming.
     validations:
       required: true
   - type: textarea

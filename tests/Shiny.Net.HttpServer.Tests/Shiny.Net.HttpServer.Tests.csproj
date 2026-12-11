@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
@@ -33,7 +33,6 @@
     <!-- The reverse-proxy tests drive the configuration loader through a real IConfiguration,
          including a reload, because the loader's whole job is reading one. -->
     <PackageReference Include="Microsoft.Extensions.Configuration" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
 
     <!-- The MCP tests drive the endpoint with the SDK's own client, so the SDK is a test
          dependency in its own right and not just a transitive one. -->
@@ -102,7 +101,7 @@
     <ProjectReference Include="../../src/Shiny.Net.HttpServer.Tunnels/Shiny.Net.HttpServer.Tunnels.csproj" />
     <ProjectReference Include="../../src/Shiny.Net.HttpServer.Discovery/Shiny.Net.HttpServer.Discovery.csproj" />
 
-    <!-- Only the plain net10.0/net11.0 slices of the mobile package is reachable from here, and that is the
+    <!-- Only the plain net11.0 slice of the mobile package is reachable from here, and that is the
          point: the lifecycle task itself is inside `#if PLATFORM` and cannot run off a device, but
          the retry policy it drives every start and restart through is ordinary code, and it is the
          part whose failure is a server that never comes back. -->
@@ -146,9 +145,12 @@
     <!-- The mediator generator reaches a consumer through the NuGet package's analyzers/ folder.
          Analyzers do not flow across a ProjectReference, so referencing it in-repo takes the
          explicit route the package does for everyone else. -->
+    <!-- Also a referenced assembly, under an alias because it shares its namespace with the endpoint
+         generator, so the diagnostics tests can drive it directly. -->
     <ProjectReference Include="../../src/Shiny.Net.HttpServer.Mediator.SourceGenerators/Shiny.Net.HttpServer.Mediator.SourceGenerators.csproj"
                       OutputItemType="Analyzer"
-                      ReferenceOutputAssembly="false" />
+                      ReferenceOutputAssembly="true"
+                      Aliases="MediatorGenerator" />
 
     <!-- Both an analyzer and a referenced assembly: the tests exercise the generated output *and*
          the generator's own route-template parser, which has to agree with the runtime one. -->

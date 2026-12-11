@@ -38,7 +38,8 @@ public static class EndpointBinder
         Route,
         Query,
         Header,
-        Body
+        Body,
+        Form
     }
 
     // ---- Scalars ----
@@ -264,6 +265,7 @@ public static class EndpointBinder
             Source.Route => "route value",
             Source.Query => "query parameter",
             Source.Header => "header",
+            Source.Form => "form field",
             _ => "request body"
         };
 

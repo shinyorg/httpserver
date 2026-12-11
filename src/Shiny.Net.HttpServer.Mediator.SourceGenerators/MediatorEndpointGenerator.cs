@@ -255,15 +255,32 @@ public sealed class MediatorEndpointGenerator : IIncrementalGenerator
         var bindsFromBody = verb is "POST" or "PUT" or "PATCH";
         var named = contract as INamedTypeSymbol;
 
-        var members = bindsFromBody
-            ? EquatableArray<MediatorMemberModel>.Empty
-            : BuildMembers(contract, named, route, method, diagnostics);
+        // A Shiny.Mediator HTTP client contract names its body with [Body]: the client sends that one
+        // property as the body, its [Query]/[Header] members and route tokens on the URL. Binding the
+        // whole contract out of the body would never see them, so read the same shape the client wrote.
+        // A [Body] that returns the contract itself is the whole contract, which is the default anyway.
+        var bodyProperty = bindsFromBody ? FindBodyProperty(contract, named) : null;
+        var bodyPlan = bodyProperty is null
+            ? null
+            : BuildBodyContract(contract, named!, bodyProperty, route, method, diagnostics);
 
-        var overrides = bindsFromBody
+        if (bodyProperty is not null && bodyPlan is null)
+            return null;
+
+        var bodyFormEncoded = bodyProperty is not null && IsFormEncodedBody(bodyProperty);
+        var bodyFormMembers = EquatableArray<MediatorMemberModel>.Empty;
+        if (bodyFormEncoded && !TryBuildFormBodyMembers(contract, bodyProperty!, method, diagnostics, out bodyFormMembers))
+            return null;
+
+        var members = !bindsFromBody
+            ? BuildMembers(contract, named, route, method, diagnostics)
+            : bodyPlan?.Members ?? EquatableArray<MediatorMemberModel>.Empty;
+
+        var overrides = bindsFromBody && bodyProperty is null
             ? BuildRouteOverrides(contract, named, route, method, diagnostics)
             : EquatableArray<MediatorMemberModel>.Empty;
 
-        if (!bindsFromBody && members.Count == 0 && route.ParameterNames.Count > 0)
+        if (bodyProperty is null && !bindsFromBody && members.Count == 0 && route.ParameterNames.Count > 0)
         {
             foreach (var name in route.ParameterNames)
                 diagnostics.Add(DiagnosticInfo.Create(
@@ -284,6 +301,12 @@ public sealed class MediatorEndpointGenerator : IIncrementalGenerator
             contract.ToFriendly(),
             resultType?.ToFullyQualified(),
             bindsFromBody,
+            bodyProperty?.Name,
+            bodyProperty?.Type.ToFullyQualified(),
+            bodyPlan?.ConstructorArguments ?? EquatableArray<string>.Empty,
+            bodyPlan?.BodyInConstructor ?? false,
+            bodyFormEncoded,
+            bodyFormMembers,
             overrides,
             named?.IsRecord ?? false,
             members,
@@ -386,6 +409,333 @@ public sealed class MediatorEndpointGenerator : IIncrementalGenerator
         return members.ToEquatable();
     }
 
+    const string BodyAttributeName = "Shiny.Mediator.Http.BodyAttribute";
+    const string QueryAttributeName = "Shiny.Mediator.Http.QueryAttribute";
+    const string HeaderAttributeName = "Shiny.Mediator.Http.HeaderAttribute";
+
+    /// <summary>The contract's <c>[Body]</c> property, unless there is none or it is the contract itself.</summary>
+    static IPropertySymbol? FindBodyProperty(ITypeSymbol contract, INamedTypeSymbol? named)
+    {
+        if (named is null)
+            return null;
+
+        var body = PublicInstanceProperties(named)
+            .FirstOrDefault(p => FindAttribute(p, BodyAttributeName) is not null);
+
+        if (body is null || SymbolEqualityComparer.Default.Equals(body.Type, contract))
+            return null;
+
+        return body;
+    }
+
+    /// <summary>How a <c>[Body]</c> contract is put together once its parts have been read.</summary>
+    sealed record BodyContractPlan(
+        EquatableArray<MediatorMemberModel> Members,
+        EquatableArray<string> ConstructorArguments,
+        bool BodyInConstructor
+    );
+
+    /// <summary>
+    /// Plans a <c>[Body]</c> contract: the body property comes from the request body and the rest from where
+    /// the Shiny.Mediator HTTP client puts it - <c>[Header]</c> from a header, <c>[Query]</c> from the query
+    /// string and a member named like a route token from the route. Members with none of those are not sent,
+    /// so they are left at their defaults.
+    /// <para>
+    /// The constructor with the most parameters is called, as for GET contracts, so a positional record
+    /// (<c>record Review(int Id, [property: Body] Dto Body)</c>) works as well as a class with setters. Each
+    /// parameter is matched to its property by name to find where its value comes from. Settable properties the
+    /// constructor did not cover are assigned in an object initializer.
+    /// </para>
+    /// Null, with <c>SWM011</c>, when there is no constructor to call or no way to hand the body over.
+    /// </summary>
+    static BodyContractPlan? BuildBodyContract(
+        ITypeSymbol contract,
+        INamedTypeSymbol named,
+        IPropertySymbol body,
+        RouteTemplateInfo route,
+        IMethodSymbol method,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics
+    )
+    {
+        var constructor = named.InstanceConstructors
+            .Where(c => c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)
+            .OrderByDescending(c => c.Parameters.Length)
+            .FirstOrDefault();
+
+        var bodyInConstructor = constructor?.Parameters
+            .Any(p => string.Equals(p.Name, body.Name, StringComparison.OrdinalIgnoreCase)) ?? false;
+
+        var bodySettable = body.SetMethod is { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal };
+
+        if (constructor is null || (!bodyInConstructor && !bodySettable))
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                MediatorDiagnostics.UnbindableBodyProperty,
+                method,
+                contract.ToFriendly(),
+                body.Name
+            ));
+
+            return null;
+        }
+
+        var properties = PublicInstanceProperties(named).ToList();
+        var members = ImmutableArray.CreateBuilder<MediatorMemberModel>();
+        var arguments = ImmutableArray.CreateBuilder<string>();
+        var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var boundTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var parameter in constructor.Parameters)
+        {
+            covered.Add(parameter.Name);
+
+            if (string.Equals(parameter.Name, body.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                arguments.Add("__bodyValue");
+            }
+            else
+            {
+                // attributes sit on the property ([property: Header]), so look there for where the value travels
+                var property = properties.FirstOrDefault(p => string.Equals(p.Name, parameter.Name, StringComparison.OrdinalIgnoreCase));
+                var binding = ResolveBodyContractBinding(property, parameter.Name, route);
+
+                var member = binding is { } found
+                    ? BuildMember(
+                        contract,
+                        parameter.Name,
+                        parameter.Type,
+                        route,
+                        isConstructorParameter: true,
+                        found.Source == BindingSource.Route ? null : DefaultLiteralOf(parameter),
+                        method,
+                        diagnostics,
+                        found.Source,
+                        found.Key
+                    )
+                    : null;
+
+                if (member is not null)
+                {
+                    members.Add(member);
+                    arguments.Add("__m_" + member.MemberName);
+                    if (member.Source == BindingSource.Route)
+                        boundTokens.Add(member.BindingKey);
+                }
+                else
+                {
+                    // not sent by the client (or unbindable, already reported): pass what the contract would default to
+                    arguments.Add(parameter.HasExplicitDefaultValue ? DefaultLiteralOf(parameter)! : "default!");
+                }
+            }
+        }
+
+        var settable = properties
+            .Where(p => !covered.Contains(p.Name))
+            .Where(p => !SymbolEqualityComparer.Default.Equals(p, body))
+            .Where(p => p.SetMethod is { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal });
+
+        foreach (var property in settable)
+        {
+            var binding = ResolveBodyContractBinding(property, property.Name, route);
+
+            var member = binding is { } found
+                ? BuildMember(
+                    contract,
+                    property.Name,
+                    property.Type,
+                    route,
+                    isConstructorParameter: false,
+                    found.Source == BindingSource.Route || !property.Type.AllowsNull() ? null : "default",
+                    method,
+                    diagnostics,
+                    found.Source,
+                    found.Key
+                )
+                : null;
+
+            if (member is not null)
+            {
+                members.Add(member);
+                if (member.Source == BindingSource.Route)
+                    boundTokens.Add(member.BindingKey);
+            }
+        }
+
+        foreach (var token in route.ParameterNames.Where(t => !boundTokens.Contains(t)))
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                MediatorDiagnostics.UnusedRouteToken,
+                method,
+                route.Template,
+                token,
+                contract.ToFriendly()
+            ));
+        }
+
+        return new BodyContractPlan(members.ToEquatable(), arguments.ToEquatable(), bodyInConstructor);
+    }
+
+    /// <summary>Where the Shiny.Mediator HTTP client sends a member of a <c>[Body]</c> contract, or null when it doesn't.</summary>
+    static (BindingSource Source, string Key)? ResolveBodyContractBinding(IPropertySymbol? property, string name, RouteTemplateInfo route)
+    {
+        var header = property is null ? null : FindAttribute(property, HeaderAttributeName);
+        var query = property is null ? null : FindAttribute(property, QueryAttributeName);
+        var routeToken = route.ParameterNames.FirstOrDefault(t => string.Equals(t, name, StringComparison.OrdinalIgnoreCase));
+
+        if (header is not null)
+            return (BindingSource.Header, FirstStringArgument(header) ?? name);
+
+        if (query is not null)
+            return (BindingSource.Query, FirstStringArgument(query) ?? name);
+
+        if (routeToken is not null)
+            return (BindingSource.Route, routeToken);
+
+        return null;
+    }
+
+    const string JsonPropertyNameAttributeName = "System.Text.Json.Serialization.JsonPropertyNameAttribute";
+
+    /// <summary><c>[Body(BodySerialization.FormUrlEncoded)]</c> - the enum's second value.</summary>
+    static bool IsFormEncodedBody(IPropertySymbol body)
+        => FindAttribute(body, BodyAttributeName) is { } attribute
+            && attribute.ConstructorArguments.Length > 0
+            && attribute.ConstructorArguments[0].Value is int serialization
+            && serialization == 1;
+
+    /// <summary>
+    /// The members of a form-encoded body type, each read from the form field of the same name (or its
+    /// <c>[JsonPropertyName]</c>, so one body type reads the same keys either way). Built like a GET contract:
+    /// the constructor with the most parameters, then settable properties it didn't cover.
+    /// False, with a diagnostic, when the type can't be built from form fields.
+    /// </summary>
+    static bool TryBuildFormBodyMembers(
+        ITypeSymbol contract,
+        IPropertySymbol body,
+        IMethodSymbol method,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics,
+        out EquatableArray<MediatorMemberModel> result
+    )
+    {
+        result = EquatableArray<MediatorMemberModel>.Empty;
+        var failed = false;
+        var bodyType = body.Type as INamedTypeSymbol;
+        var constructor = bodyType?.InstanceConstructors
+            .Where(c => c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)
+            .OrderByDescending(c => c.Parameters.Length)
+            .FirstOrDefault();
+
+        if (bodyType is null || constructor is null)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                MediatorDiagnostics.UnconstructableContract,
+                method,
+                body.Type.ToFriendly()
+            ));
+
+            return false;
+        }
+
+        var properties = PublicInstanceProperties(bodyType).ToList();
+        var members = ImmutableArray.CreateBuilder<MediatorMemberModel>();
+        var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var parameter in constructor.Parameters)
+        {
+            covered.Add(parameter.Name);
+            var property = properties.FirstOrDefault(p => string.Equals(p.Name, parameter.Name, StringComparison.OrdinalIgnoreCase));
+
+            var member = BuildFormMember(contract, body, parameter.Name, parameter.Type, property, DefaultLiteralOf(parameter), true, method, diagnostics);
+            if (member is null)
+                failed = true;
+            else
+                members.Add(member);
+        }
+
+        var settable = properties
+            .Where(p => !covered.Contains(p.Name))
+            .Where(p => p.SetMethod is { DeclaredAccessibility: Accessibility.Public or Accessibility.Internal });
+
+        foreach (var property in settable)
+        {
+            var member = BuildFormMember(
+                contract,
+                body,
+                property.Name,
+                property.Type,
+                property,
+                property.Type.AllowsNull() ? "default" : null,
+                false,
+                method,
+                diagnostics
+            );
+
+            if (member is null)
+                failed = true;
+            else
+                members.Add(member);
+        }
+
+        result = members.ToEquatable();
+        return !failed;
+    }
+
+    static MediatorMemberModel? BuildFormMember(
+        ITypeSymbol contract,
+        IPropertySymbol body,
+        string name,
+        ITypeSymbol type,
+        IPropertySymbol? property,
+        string? defaultLiteral,
+        bool isConstructorParameter,
+        IMethodSymbol method,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics
+    )
+    {
+        var kind = type.ClassifyScalar(out var element);
+
+        if (kind == ScalarKind.None)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                MediatorDiagnostics.UnbindableFormBodyMember,
+                method,
+                contract.ToFriendly(),
+                body.Name,
+                name,
+                type.ToFriendly()
+            ));
+
+            return null;
+        }
+
+        var jsonName = property is null ? null : FindAttribute(property, JsonPropertyNameAttributeName);
+
+        return new MediatorMemberModel(
+            name,
+            type.ToFullyQualified(),
+            type.ToFriendly(),
+            BindingSource.Body,
+            (jsonName is null ? null : FirstStringArgument(jsonName)) ?? name,
+            kind,
+            element?.ToFullyQualified(),
+            defaultLiteral,
+            isConstructorParameter
+        );
+    }
+
+    static IEnumerable<IPropertySymbol> PublicInstanceProperties(INamedTypeSymbol named)
+        => named.GetMembers()
+            .OfType<IPropertySymbol>()
+            .Where(p => !p.IsStatic && !p.IsIndexer && p.DeclaredAccessibility == Accessibility.Public);
+
+    static AttributeData? FindAttribute(ISymbol symbol, string fullName)
+        => symbol.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == fullName);
+
+    static string? FirstStringArgument(AttributeData attribute)
+        => attribute.ConstructorArguments.Length > 0 && attribute.ConstructorArguments[0].Value is string { Length: > 0 } value
+            ? value
+            : null;
+
     /// <summary>
     /// The route tokens that a body-bound contract still needs applying, so <c>PUT /widgets/{id}</c>
     /// puts the id from the URL onto the contract that came up in the body.
@@ -470,12 +820,28 @@ public sealed class MediatorEndpointGenerator : IIncrementalGenerator
         bool isConstructorParameter,
         string? defaultLiteral,
         IMethodSymbol method,
-        ImmutableArray<DiagnosticInfo>.Builder diagnostics
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics,
+        BindingSource? source = null,
+        string? bindingKey = null
     )
     {
         var kind = type.ClassifyScalar(out var element);
 
         if (kind == ScalarKind.None)
+        {
+            diagnostics.Add(DiagnosticInfo.Create(
+                MediatorDiagnostics.UnbindableMember,
+                method,
+                contract.ToFriendly(),
+                name,
+                type.ToFriendly()
+            ));
+
+            return null;
+        }
+
+        // a header carries one value, so the multi-value shapes only work from the query string
+        if (source == BindingSource.Header && kind is ScalarKind.StringArray or ScalarKind.ParsableArray)
         {
             diagnostics.Add(DiagnosticInfo.Create(
                 MediatorDiagnostics.UnbindableMember,
@@ -494,8 +860,8 @@ public sealed class MediatorEndpointGenerator : IIncrementalGenerator
             name,
             type.ToFullyQualified(),
             type.ToFriendly(),
-            fromRoute ? BindingSource.Route : BindingSource.Query,
-            LowerFirst(name),
+            source ?? (fromRoute ? BindingSource.Route : BindingSource.Query),
+            bindingKey ?? LowerFirst(name),
             kind,
             element?.ToFullyQualified(),
             defaultLiteral,
@@ -737,7 +1103,7 @@ public sealed class MediatorEndpointGenerator : IIncrementalGenerator
             foreach (var endpoint in handler.Endpoints)
             {
                 if (endpoint.BindsFromBody)
-                    foreach (var diagnostic in Check(endpoint.ContractFullyQualified))
+                    foreach (var diagnostic in Check(endpoint.BodyTypeFullyQualified ?? endpoint.ContractFullyQualified))
                         yield return diagnostic;
 
                 if (endpoint.ResultFullyQualified is { } result)

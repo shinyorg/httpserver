@@ -331,6 +331,11 @@ triggers:
 - SWS001
 - SWS006
 - SWM003
+- SWM011
+- SWM012
+- BodySerialization.FormUrlEncoded
+- Shiny.Mediator.Http BodyAttribute
+- mediator [Body] contract
 - SendEarlyHintsAsync
 - SendInformationalResponseAsync
 - Early Hints
@@ -585,10 +590,9 @@ with similar-looking names.
 **Documentation**: https://shinylib.net/httpserver
 
 Only `Microsoft.Extensions.*` abstractions are taken as dependencies. Everything else — JSON, crypto,
-JWT, OpenAPI, HPACK, QPACK — is in the box. Everything targets `net10.0` and `net11.0` with the trim,
+JWT, OpenAPI, HPACK, QPACK — is in the box. Everything targets `net11.0` (not `net10.0`) with the trim,
 AOT and single-file analyzers on; `Shiny.Net.HttpServer.Mobile` adds `-android`, `-ios` and
-`-maccatalyst` for both. On `net11.0-android` the floor is API 24 (the .NET 11 Android SDK's minimum);
-`net10.0-android` stays at 21.
+`-maccatalyst`. On `net11.0-android` the floor is API 24 (the .NET 11 Android SDK's minimum).
 
 **The single hard rule: nothing is discovered by reflection.** Routes and binders are generated at
 compile time; JSON goes through `JsonTypeInfo` from a `JsonSerializerContext`. Any code you generate
@@ -2331,6 +2335,23 @@ app.MapGeneratedMediatorEndpoints();       // or Map{Handler}MediatorEndpoints()
   member from a route token (matched by name) or the query string. `POST`/`PUT`/`PATCH` read the
   whole contract from the JSON body, then apply any route token over the top — so `PUT /widgets/{id}`
   works, and the URL wins over the body.
+- **A contract with a Shiny.Mediator `[Body]` property** (`Shiny.Mediator.Http`, the shape a generated
+  mediator HTTP client sends) is read the way that client writes it: only the `[Body]` property comes
+  from the body, `[Query]` members from the query string, `[Header("X-Name")]` members from headers, and
+  members named like a route token from the route. Other members aren't sent, so they're left at their
+  defaults. Classes with setters and positional records (`[property: Body]`, `[property: Header("X-Name")]`)
+  both work. The contract is built through its constructor with the most parameters, and settable
+  properties the constructor doesn't cover are assigned afterwards. The `[Body]` property has to be a
+  constructor parameter or settable (`set`/`init`), and there has to be a public or internal
+  constructor. Otherwise it's **SWM011**. `[Header]` members can't be arrays (**SWM003**). A `[Body]`
+  that returns the contract itself (`Self => this`) still means the whole contract, but the workaround
+  is no longer needed. `[Body(BodySerialization.FormUrlEncoded)]` reads the body type from form fields
+  (url-encoded or multipart) when the request is a form, by member name or `[JsonPropertyName]`, built
+  like a GET contract. Any other request is read as JSON, which is what the Shiny.Mediator client sends
+  today. Every member of the body type must be form-bindable (IParsable/enum/string/arrays), otherwise
+  it's **SWM012**. OpenAPI
+  documents the body property's type as the request body, and the `[JsonSerializable]` metadata (SWM006)
+  is needed for the body type, not the contract.
 - A member bound from route/query must be `IParsable<T>`, an enum, a string, or an array of those —
   otherwise **SWM003** at build time. Nullable members and members with defaults are optional.
 - A route token applied to a body-bound contract needs a record (`with`) or a settable property;
@@ -2385,8 +2406,8 @@ app.MapDocuments<Order>("/orders", o =>
 ## tvOS
 
 tvOS is **not** MAUI — MAUI does not target the platform. A tvOS app is a native app on
-`net10.0-tvos` or `net11.0-tvos` with a `UIApplicationDelegate`, and it references `Shiny.Net.HttpServer`
-the way any other project does; the core is plain `net10.0`/`net11.0` and needs nothing special.
+`net11.0-tvos` with a `UIApplicationDelegate`, and it references `Shiny.Net.HttpServer`
+the way any other project does; the core is plain `net11.0` and needs nothing special.
 
 Rules that matter when generating a tvOS app:
 
