@@ -51,6 +51,38 @@ public static class HttpServerTunnelExtensions
         await provider.BindAsync(cancellationToken).ConfigureAwait(false);
         logger.LogInformation("Tunnel {Name} open at {Url}", provider.Name, provider.PublicUrl);
 
+        try
+        {
+            await server.ServeTunnelAsync(provider, logger, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await provider.UnbindAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Serves everything arriving through a tunnel that is already bound, until it closes or the token is
+    /// cancelled, then waits briefly for the connections still in flight. It does not unbind the tunnel.
+    /// <para>
+    /// For an app that binds the provider itself, so a bad address or a refused registration surfaces to
+    /// its caller instead of faulting a background loop. Connections are recorded on
+    /// <see cref="TunnelMetrics"/>, tagged with the provider's <see cref="ITunnelProvider.Name"/>.
+    /// </para>
+    /// </summary>
+    public static async Task ServeTunnelAsync(
+        this HttpServer server,
+        ITunnelProvider provider,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(provider);
+
+        logger ??= NullLogger.Instance;
+
+        var name = provider.Name;
         var inFlight = new HashSet<Task>();
 
         try
@@ -61,6 +93,7 @@ public static class HttpServerTunnelExtensions
                 if (connection is null)
                     break;
 
+                var opened = TunnelMetrics.ConnectionOpened(name);
                 var task = Task.Run(
                     () => server.ServeAsync(connection, cancellationToken),
                     CancellationToken.None
@@ -72,6 +105,8 @@ public static class HttpServerTunnelExtensions
                 _ = task.ContinueWith(
                     completed =>
                     {
+                        TunnelMetrics.ConnectionClosed(name, opened);
+
                         lock (inFlight)
                             inFlight.Remove(completed);
 
@@ -88,26 +123,26 @@ public static class HttpServerTunnelExtensions
         {
             // Normal shutdown.
         }
-        finally
+
+        Task[] remaining;
+        lock (inFlight)
+            remaining = [.. inFlight];
+
+        if (remaining.Length > 0)
         {
-            await provider.UnbindAsync(CancellationToken.None).ConfigureAwait(false);
-
-            Task[] remaining;
-            lock (inFlight)
-                remaining = [.. inFlight];
-
-            if (remaining.Length > 0)
+            try
             {
-                try
-                {
-                    // Drain, but do not hang on a peer that has stopped reading.
-                    await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
-                {
-                    logger.LogWarning("{Count} tunnelled connection(s) still active at shutdown", remaining.Length);
-                }
+                // Drain, but do not hang on a peer that has stopped reading.
+                await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                logger.LogWarning("{Count} tunnelled connection(s) still active at shutdown", remaining.Length);
+            }
+            catch (Exception)
+            {
+                // A faulted connection was already logged by its continuation.
             }
         }
     }

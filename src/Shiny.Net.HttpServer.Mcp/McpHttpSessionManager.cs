@@ -82,6 +82,7 @@ sealed class McpHttpSessionManager : IAsyncDisposable
             {
                 this.sessions[session.Id] = session;
                 this.EnsureSweeper();
+                McpMetrics.SessionOpened();
             }
         }
 
@@ -148,6 +149,8 @@ sealed class McpHttpSessionManager : IAsyncDisposable
         if (!this.sessions.TryRemove(sessionId, out var session))
             return false;
 
+        McpMetrics.SessionClosed("deleted");
+
         await session.DisposeAsync().ConfigureAwait(false);
         this.logger.LogDebug("MCP session {SessionId} closed ({Count} open)", sessionId, this.sessions.Count);
 
@@ -181,6 +184,7 @@ sealed class McpHttpSessionManager : IAsyncDisposable
                     if (entry.Value.TryClaimIdle(this.Options.IdleSessionTimeout) && this.sessions.TryRemove(entry))
                     {
                         this.logger.LogInformation("Reclaiming idle MCP session {SessionId}", entry.Key);
+                        McpMetrics.SessionClosed("idle");
                         await entry.Value.DisposeAsync().ConfigureAwait(false);
                     }
                 }
@@ -225,7 +229,10 @@ sealed class McpHttpSessionManager : IAsyncDisposable
         foreach (var entry in this.sessions)
         {
             if (this.sessions.TryRemove(entry.Key, out var session))
+            {
+                McpMetrics.SessionClosed("shutdown");
                 await session.DisposeAsync().ConfigureAwait(false);
+            }
         }
 
         this.stopping.Dispose();

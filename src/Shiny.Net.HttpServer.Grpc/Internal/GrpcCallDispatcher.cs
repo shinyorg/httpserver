@@ -98,6 +98,8 @@ sealed class GrpcCallDispatcher(
 
         var status = GrpcStatusCode.Ok;
         string? statusMessage = null;
+        var callerGone = false;
+        var activity = GrpcMetrics.CallStarted(serviceName, methodName);
 
         try
         {
@@ -145,7 +147,8 @@ sealed class GrpcCallDispatcher(
             // The caller is gone. Nothing can be reported to them, and the response never reaches a
             // wire that is still there, so this only decides what the logs say.
             logger.LogDebug("Caller cancelled {Method}", context.FullMethod);
-            return;
+            status = GrpcStatusCode.Cancelled;
+            callerGone = true;
         }
         catch (Exception ex)
         {
@@ -156,6 +159,17 @@ sealed class GrpcCallDispatcher(
 
             logger.LogError(ex, "Unhandled exception in {Method}", context.FullMethod);
         }
+
+        GrpcMetrics.CallStopped(
+            activity,
+            serviceName,
+            methodName,
+            status,
+            System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds
+        );
+
+        if (callerGone)
+            return;
 
         await this.CompleteAsync(http, kind, writer, context, status, statusMessage).ConfigureAwait(false);
     }

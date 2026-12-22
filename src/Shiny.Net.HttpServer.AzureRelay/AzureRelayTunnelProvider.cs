@@ -43,6 +43,10 @@ public sealed class AzureRelayTunnelProvider : ITunnelProvider
     long connectionCounter;
     int disposed;
 
+    // 0 = never online yet, 1 = online, 2 = dropped. The SDK reconnects on its own, so a drop is the move from online
+    // to offline or connecting while nobody is closing it, and a reconnect is the next time it comes back online.
+    int link;
+
     public AzureRelayTunnelProvider(AzureRelayOptions options, ILogger<AzureRelayTunnelProvider>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -454,7 +458,22 @@ public sealed class AzureRelayTunnelProvider : ITunnelProvider
     void OnConnectivity(bool online, string reason)
     {
         this.logger.LogInformation("Azure Relay listener is {Reason}", reason);
+        this.RecordConnectivity(online);
         this.ConnectivityChanged?.Invoke(this, online);
+    }
+
+    void RecordConnectivity(bool online)
+    {
+        if (online)
+        {
+            if (Interlocked.Exchange(ref this.link, 1) == 2)
+                TunnelMetrics.LinkReconnected(this.Name, succeeded: true);
+
+            return;
+        }
+
+        if (!this.stopping.IsCancellationRequested && Interlocked.CompareExchange(ref this.link, 2, 1) == 1)
+            TunnelMetrics.LinkDropped(this.Name);
     }
 
     static bool IsExpectedDisconnect(Exception ex) => ex

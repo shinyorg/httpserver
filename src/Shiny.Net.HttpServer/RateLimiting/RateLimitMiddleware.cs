@@ -19,20 +19,46 @@ namespace Shiny.Net.HttpServer.RateLimiting;
 /// care when the lease goes away.
 /// </para>
 /// </summary>
-public sealed class RateLimitMiddleware(
-    Router router,
-    RateLimitOptions options,
-    RateLimitPolicy? globalPolicy = null,
-    ILogger<RateLimitMiddleware>? logger = null
-) : IHttpMiddleware
+public sealed class RateLimitMiddleware : IHttpMiddleware
 {
-    readonly ILogger logger = logger ?? NullLogger<RateLimitMiddleware>.Instance;
+    readonly Router router;
+    readonly RateLimitOptions options;
+    readonly RateLimitPolicy? globalPolicy;
+    readonly ILogger logger;
+
+    public RateLimitMiddleware(
+        Router router,
+        RateLimitOptions options,
+        RateLimitPolicy? globalPolicy = null,
+        ILogger<RateLimitMiddleware>? logger = null
+    )
+    {
+        this.router = router;
+        this.options = options;
+        this.globalPolicy = globalPolicy;
+        this.logger = logger ?? NullLogger<RateLimitMiddleware>.Instance;
+
+        RateLimitMetrics.Track(this);
+    }
+
+    /// <summary>Every policy this middleware can apply, by the name its metrics carry.</summary>
+    internal IEnumerable<(string Name, RateLimitPolicy Policy)> NamedPolicies
+    {
+        get
+        {
+            if ((this.globalPolicy ?? this.options.GlobalPolicy) is { } global)
+                yield return (RateLimitMetrics.GlobalPolicyName, global);
+
+            foreach (var (name, policy) in this.options.Policies)
+                yield return (name, policy);
+        }
+    }
 
     public async ValueTask InvokeAsync(HttpContext context, RequestDelegate next)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var (policy, endpoint) = this.PolicyFor(context);
+        var (policy, policyName, endpoint) = this.PolicyFor(context);
         if (policy is null)
         {
             await next(context).ConfigureAwait(false);
@@ -56,14 +82,31 @@ public sealed class RateLimitMiddleware(
 
         if (!lease.IsAcquired)
         {
+            RateLimitMetrics.Rejected(policyName);
+            // Onto the request's span, when the server's telemetry started one, so a 429 in a trace says which
+            // policy sent it.
+            if (System.Diagnostics.Activity.Current is { Source.Name: Telemetry.HttpServerTelemetry.ActivitySourceName } span)
+            {
+                span.SetTag("shiny.rate_limiting.policy", policyName);
+                span.SetTag("shiny.rate_limiting.result", "rejected");
+            }
+
             await this.RejectAsync(context, lease, partitionKey).ConfigureAwait(false);
             return;
         }
 
-        if (options.IncludeRateLimitHeaders)
+        if (this.options.IncludeRateLimitHeaders)
             AddLimitHeaders(context.Response, lease);
 
-        await next(context).ConfigureAwait(false);
+        var acquiredAt = RateLimitMetrics.LeaseAcquired(policyName);
+        try
+        {
+            await next(context).ConfigureAwait(false);
+        }
+        finally
+        {
+            RateLimitMetrics.LeaseReleased(policyName, acquiredAt);
+        }
     }
 
     async ValueTask RejectAsync(HttpContext context, RateLimitLease lease, string partitionKey)
@@ -75,19 +118,19 @@ public sealed class RateLimitMiddleware(
             partitionKey
         );
 
-        if (options.OnRejected is { } onRejected)
+        if (this.options.OnRejected is { } onRejected)
         {
             await onRejected(context, lease).ConfigureAwait(false);
             return;
         }
 
         var response = context.Response;
-        response.StatusCode = options.RejectionStatusCode;
+        response.StatusCode = this.options.RejectionStatusCode;
 
-        if (options.IncludeRateLimitHeaders)
+        if (this.options.IncludeRateLimitHeaders)
             AddLimitHeaders(response, lease);
 
-        if (options.IncludeRetryAfterHeader && lease.RetryAfter is { } retryAfter)
+        if (this.options.IncludeRetryAfterHeader && lease.RetryAfter is { } retryAfter)
         {
             // Seconds, rounded up: rounding down tells a client to come back while it would still
             // be refused, which produces exactly the retry storm the header exists to prevent.
@@ -108,17 +151,17 @@ public sealed class RateLimitMiddleware(
             response.Headers.Set("X-RateLimit-Remaining", remaining.ToString(CultureInfo.InvariantCulture));
     }
 
-    (RateLimitPolicy? Policy, Endpoint? Endpoint) PolicyFor(HttpContext context)
+    (RateLimitPolicy? Policy, string Name, Endpoint? Endpoint) PolicyFor(HttpContext context)
     {
-        var endpoint = EndpointResolver.Resolve(router, context);
+        var endpoint = EndpointResolver.Resolve(this.router, context);
         var metadata = endpoint?.GetMetadata<RateLimitMetadata>();
 
         if (metadata is { Disabled: true })
-            return (null, endpoint);
+            return (null, RateLimitMetrics.GlobalPolicyName, endpoint);
 
         if (metadata?.PolicyName is { } name)
-            return (options.GetPolicy(name), endpoint);
+            return (this.options.GetPolicy(name), name, endpoint);
 
-        return (globalPolicy ?? options.GlobalPolicy, endpoint);
+        return (this.globalPolicy ?? this.options.GlobalPolicy, RateLimitMetrics.GlobalPolicyName, endpoint);
     }
 }

@@ -367,6 +367,9 @@ public sealed class SshTunnelProvider : ITunnelProvider
     {
         var delay = this.options.ReconnectDelay;
 
+        // A failed reconnect comes round this loop again with the client still down; that is one drop, not one per retry.
+        var down = false;
+
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -380,12 +383,18 @@ public sealed class SshTunnelProvider : ITunnelProvider
                 }
 
                 this.logger.LogWarning("The SSH tunnel dropped; reconnecting in {Delay}", delay);
+                if (!down)
+                    TunnelMetrics.LinkDropped(this.Name);
+
+                down = true;
                 this.ConnectivityChanged?.Invoke(this, false);
 
                 this.Disconnect();
 
                 await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                 await this.ConnectAsync(current, cancellationToken).ConfigureAwait(false);
+                TunnelMetrics.LinkReconnected(this.Name, succeeded: true);
+                down = false;
 
                 delay = this.options.ReconnectDelay;
             }
@@ -402,6 +411,7 @@ public sealed class SshTunnelProvider : ITunnelProvider
                     : this.options.MaxReconnectDelay;
 
                 this.logger.LogWarning(ex, "Reconnecting the SSH tunnel failed; retrying in {Delay}", delay);
+                TunnelMetrics.LinkReconnected(this.Name, succeeded: false);
             }
         }
     }

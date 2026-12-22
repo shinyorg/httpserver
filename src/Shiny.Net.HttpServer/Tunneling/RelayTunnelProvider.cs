@@ -257,6 +257,10 @@ public sealed class RelayTunnelProvider : ITunnelProvider
     {
         var token = this.stopping.Token;
 
+        // Whether the loop being awaited is a live connection. After a failed reconnect it is a completed placeholder,
+        // and the link going round again is still the one outage, not another drop.
+        var up = true;
+
         while (true)
         {
             try
@@ -272,6 +276,12 @@ public sealed class RelayTunnelProvider : ITunnelProvider
                     this.logger.LogWarning(ex, "Tunnel connection dropped");
             }
 
+            // A relay that closes the connection cleanly ends the loop without a fault; it is a drop all the same.
+            if (up && !token.IsCancellationRequested)
+                TunnelMetrics.LinkDropped(this.Name);
+
+            up = false;
+
             this.AbortAllStreams();
             this.CloseTransport();
 
@@ -284,6 +294,8 @@ public sealed class RelayTunnelProvider : ITunnelProvider
             {
                 await Task.Delay(delay, token).ConfigureAwait(false);
                 loop = await this.DialAsync(token).ConfigureAwait(false);
+                up = true;
+                TunnelMetrics.LinkReconnected(this.Name, succeeded: true);
             }
             catch (OperationCanceledException)
             {
@@ -292,6 +304,7 @@ public sealed class RelayTunnelProvider : ITunnelProvider
             catch (Exception ex)
             {
                 this.logger.LogWarning(ex, "Reconnect attempt failed");
+                TunnelMetrics.LinkReconnected(this.Name, succeeded: false);
                 loop = Task.CompletedTask;
             }
         }

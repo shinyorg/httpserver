@@ -145,6 +145,7 @@ public sealed class RelayServer : IAsyncDisposable
             return;
 
         this.logger.LogInformation("Tunnel for {Host} closed ({Reason})", session.Host, session.CloseReason);
+        TunnelMetrics.RelayTunnelClosed(session.CloseReason);
 
         try
         {
@@ -159,6 +160,7 @@ public sealed class RelayServer : IAsyncDisposable
     void RaiseConnected(TunnelSession session)
     {
         session.MarkAnnounced();
+        TunnelMetrics.RelayTunnelOpened();
 
         try
         {
@@ -364,6 +366,7 @@ public sealed class RelayServer : IAsyncDisposable
         var hello = await ReadHelloAsync(connection.Input, token).ConfigureAwait(false);
         if (hello is null)
         {
+            TunnelMetrics.RelayRegistrationRejected("invalid");
             await channel.SendAsync(TunnelFrameType.HelloReject, 0, "Expected a Hello frame.", token)
                 .ConfigureAwait(false);
             await connection.DisposeAsync().ConfigureAwait(false);
@@ -374,6 +377,7 @@ public sealed class RelayServer : IAsyncDisposable
 
         if (this.sessions.Count >= this.options.MaxTunnels)
         {
+            TunnelMetrics.RelayRegistrationRejected("capacity");
             await channel.SendAsync(TunnelFrameType.HelloReject, 0, "The relay is at capacity.", token)
                 .ConfigureAwait(false);
             await connection.DisposeAsync().ConfigureAwait(false);
@@ -386,6 +390,7 @@ public sealed class RelayServer : IAsyncDisposable
         if (subdomain is null)
         {
             this.logger.LogWarning("Rejected a tunnel registration from {Remote}", connection.RemoteEndPoint);
+            TunnelMetrics.RelayRegistrationRejected("unauthorized");
             await channel.SendAsync(TunnelFrameType.HelloReject, 0, "Registration was refused.", token)
                 .ConfigureAwait(false);
             await connection.DisposeAsync().ConfigureAwait(false);
@@ -396,6 +401,7 @@ public sealed class RelayServer : IAsyncDisposable
         if (scheme is not ("http" or "https"))
         {
             this.logger.LogError("Authorize set an unsupported public scheme '{Scheme}'; registration refused", scheme);
+            TunnelMetrics.RelayRegistrationRejected("invalid");
             await channel.SendAsync(TunnelFrameType.HelloReject, 0, "Registration was refused.", token)
                 .ConfigureAwait(false);
             await connection.DisposeAsync().ConfigureAwait(false);
@@ -412,20 +418,21 @@ public sealed class RelayServer : IAsyncDisposable
         );
         var session = new TunnelSession(tunnel, connection, channel, this.options);
 
-        string? refusal;
+        (string Reason, string Message)? refusal;
         lock (this.registrationGate)
         {
             // Checked again, atomically with the insert: other registrations may have completed while this one was
             // authorizing.
-            refusal = this.stopping ? "The relay is stopping."
-                : this.sessions.Count >= this.options.MaxTunnels ? "The relay is at capacity."
-                : !this.sessions.TryAdd(host, session) ? $"'{host}' is already registered."
+            refusal = this.stopping ? ("stopping", "The relay is stopping.")
+                : this.sessions.Count >= this.options.MaxTunnels ? ("capacity", "The relay is at capacity.")
+                : !this.sessions.TryAdd(host, session) ? ("duplicate", $"'{host}' is already registered.")
                 : null;
         }
 
-        if (refusal is not null)
+        if (refusal is { } refused)
         {
-            await channel.SendAsync(TunnelFrameType.HelloReject, 0, refusal, token).ConfigureAwait(false);
+            TunnelMetrics.RelayRegistrationRejected(refused.Reason);
+            await channel.SendAsync(TunnelFrameType.HelloReject, 0, refused.Message, token).ConfigureAwait(false);
             await connection.DisposeAsync().ConfigureAwait(false);
             return;
         }
@@ -576,6 +583,7 @@ public sealed class RelayServer : IAsyncDisposable
         if (!this.sessions.TryGetValue(host, out var session))
         {
             this.logger.LogDebug("No tunnel registered for host '{Host}'", host);
+            TunnelMetrics.RelayStreamRejected("no_tunnel");
             await WriteErrorAsync(connection, 404, "Not Found", $"No tunnel is registered for '{host}'.")
                 .ConfigureAwait(false);
             await connection.DisposeAsync().ConfigureAwait(false);
@@ -592,6 +600,7 @@ public sealed class RelayServer : IAsyncDisposable
             streamId = await session.OpenStreamAsync(connection, token).ConfigureAwait(false);
             if (streamId == 0)
             {
+                TunnelMetrics.RelayStreamRejected("stream_limit");
                 await WriteErrorAsync(
                     connection,
                     503,
@@ -601,6 +610,7 @@ public sealed class RelayServer : IAsyncDisposable
                 return;
             }
 
+            TunnelMetrics.RelayStreamOpened();
             var current = head.Value;
 
             while (true)
@@ -613,6 +623,7 @@ public sealed class RelayServer : IAsyncDisposable
                     // Detached first: the session may still be forwarding the previous response to this connection,
                     // and two writers on one PipeWriter can send that response twice.
                     await session.DetachStreamAsync(streamId).ConfigureAwait(false);
+                    TunnelMetrics.RelayStreamRejected("misdirected");
                     await WriteErrorAsync(
                         connection,
                         421,
@@ -661,7 +672,10 @@ public sealed class RelayServer : IAsyncDisposable
         {
             // Closed - and so detached - before the dispose, so no response write is still running into it.
             if (streamId != 0)
+            {
+                TunnelMetrics.RelayStreamClosed();
                 await session.CloseStreamAsync(streamId).ConfigureAwait(false);
+            }
 
             await connection.DisposeAsync().ConfigureAwait(false);
         }

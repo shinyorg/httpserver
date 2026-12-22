@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Shiny.Net.HttpServer.Tunneling;
 
 namespace Shiny.Net.HttpServer.Ssh;
 
@@ -174,14 +175,7 @@ public sealed class SshTunnel : IAsyncDisposable
         {
             // BindAsync already ran; the provider rejects a second bind, so the accept loop is
             // driven directly rather than through RunTunnelAsync.
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                var connection = await tunnelProvider.AcceptAsync(cancellationToken).ConfigureAwait(false);
-                if (connection is null)
-                    break;
-
-                _ = Task.Run(() => this.server.ServeAsync(connection, cancellationToken), CancellationToken.None);
-            }
+            await this.server.ServeTunnelAsync(tunnelProvider, this.logger, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

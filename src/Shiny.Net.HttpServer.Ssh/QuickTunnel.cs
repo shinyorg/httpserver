@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Shiny.Net.HttpServer.Tunneling;
 
 namespace Shiny.Net.HttpServer.Ssh;
 
@@ -409,14 +410,9 @@ public sealed partial class QuickTunnel : IAsyncDisposable, INotifyPropertyChang
     {
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                var connection = await tunnelProvider.AcceptAsync(cancellationToken).ConfigureAwait(false);
-                if (connection is null)
-                    break;
-
-                _ = Task.Run(() => this.server.ServeAsync(connection, cancellationToken), CancellationToken.None);
-            }
+            await this.server
+                .ServeTunnelAsync(tunnelProvider, this.loggerFactory?.CreateLogger<QuickTunnel>(), cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

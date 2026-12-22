@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Shiny.Net.HttpServer.Tunneling;
 
 namespace Shiny.Net.HttpServer.Tunnels;
 
@@ -190,10 +191,21 @@ public abstract class ProcessTunnelAgent(TunnelAgentOptions options, ILogger? lo
         // An agent that exits during startup — bad credentials, a port already claimed — must fail
         // the wait rather than leave it running until the timeout.
         started.EnableRaisingEvents = true;
-        started.Exited += (_, _) => announced.TrySetException(new TunnelAgentException(
-            this.Name,
-            $"The {this.Name} agent exited with code {ExitCodeOf(started)} before announcing a URL."
-        ));
+        started.Exited += (_, _) =>
+        {
+            var failedStart = announced.TrySetException(new TunnelAgentException(
+                this.Name,
+                $"The {this.Name} agent exited with code {ExitCodeOf(started)} before announcing a URL."
+            ));
+
+            // After the URL was announced, and with the process still ours (StopAsync lets go of it first), the tunnel
+            // went down on its own.
+            if (!failedStart && announced.Task.IsCompletedSuccessfully && ReferenceEquals(this.process, started))
+            {
+                this.logger.LogWarning("The {Agent} agent exited unexpectedly; the tunnel is down", this.Name);
+                TunnelMetrics.LinkDropped(this.Name);
+            }
+        };
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(this.Options.StartTimeout);

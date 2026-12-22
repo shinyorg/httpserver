@@ -51,6 +51,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
         // and a client that only advertised one has no way to be told about the switch.
         if (this.Options.ValidateAcceptHeader && !(Accepts(context.Request, Json) && Accepts(context.Request, EventStream)))
         {
+            McpMetrics.RequestRejected("not_acceptable");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status406NotAcceptable,
@@ -69,6 +70,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
         catch (JsonException ex)
         {
             this.logger.LogDebug(ex, "Rejected an MCP request with an unparseable body");
+            McpMetrics.RequestRejected("parse_error");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status400BadRequest,
@@ -80,6 +82,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
 
         if (message is null)
         {
+            McpMetrics.RequestRejected("parse_error");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status400BadRequest,
@@ -144,6 +147,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
 
             // 404 rather than 400: the spec has clients treat it as "start over with a fresh
             // initialize", which is exactly the right recovery after a server restart.
+            McpMetrics.RequestRejected("unknown_session");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status404NotFound,
@@ -161,6 +165,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
             var created = await sessions.CreateAsync().ConfigureAwait(false);
             if (created is null)
             {
+                McpMetrics.RequestRejected("session_limit");
                 await WriteErrorAsync(
                     context,
                     StatusCodes.Status429TooManyRequests,
@@ -207,6 +212,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
 
         if (this.Options.ValidateAcceptHeader && !Accepts(context.Request, EventStream))
         {
+            McpMetrics.RequestRejected("not_acceptable");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status406NotAcceptable,
@@ -218,6 +224,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
         var sessionId = context.Request.Headers.GetFirst(SessionIdHeader);
         if (sessionId is null || !sessions.TryAcquire(sessionId, out var session))
         {
+            McpMetrics.RequestRejected("unknown_session");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status404NotFound,
@@ -263,6 +270,7 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
         var sessionId = context.Request.Headers.GetFirst(SessionIdHeader);
         if (sessionId is null || !await sessions.RemoveAsync(sessionId).ConfigureAwait(false))
         {
+            McpMetrics.RequestRejected("unknown_session");
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status404NotFound,
@@ -330,7 +338,10 @@ sealed class McpHttpHandler(McpHttpSessionManager sessions, ILoggerFactory? logg
     }
 
     static ValueTask ForbiddenOriginAsync(HttpContext context)
-        => WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Origin is not allowed.");
+    {
+        McpMetrics.RequestRejected("origin");
+        return WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Origin is not allowed.");
+    }
 
     /// <summary>
     /// Writes a JSON-RPC error. HTTP status codes are what the transport layer understands; MCP

@@ -191,8 +191,8 @@ public class TelemetryTests
         /// <summary>
         /// The one request span <paramref name="test"/>'s server recorded.
         /// <para>
-        /// The listener is process-wide, so it also hears every other test running in parallel - the
-        /// switchboard's spans come from the same source whether or not telemetry is on. Only the
+        /// The listener is process-wide, so it also hears every other test running in parallel - gRPC
+        /// call spans come from the same source whether or not telemetry is on. Only the
         /// telemetry middleware starts <see cref="ActivityKind.Server"/> spans, and it tags them with
         /// the Host the request was sent to, which carries this server's port.
         /// </para>

@@ -1,6 +1,6 @@
 ---
 name: shiny-httpserver
-description: Generate code using Shiny.Net.HttpServer — a dependency-light, AOT/trim-clean HTTP/1.1, HTTP/2 & HTTP/3 server that runs anywhere .NET runs, including .NET MAUI and native tvOS, where ASP.NET Core cannot. Covers routing, middleware, source-generated typed endpoints, results and JSON, content negotiation with XML/MessagePack/protobuf formatters in both directions, static files and Blazor WASM, uploads/downloads, WebSockets, SSE, SignalR-style switchboards (real-time two-way calls over SSE with groups, an operator, client results, resumable lines, and a generated typed .NET client), sessions, OpenAPI, authentication (Basic/API key/cookie/JWT), authorization, CORS, rate limiting, IP filtering, TLS and self-signed certificates, tunnelling (relay, SSH, quick tunnels, Azure Relay, and supervised cloudflared/ngrok/tailscale agents), serving a directory over WebDAV, serving gRPC and gRPC-Web, hosting an MCP server with RFC 9728 OAuth discovery, receiving the OAuth/OIDC loopback redirect so a desktop app or CLI can sign in through the system browser (RFC 8252), health checks, OpenTelemetry-shaped metrics and tracing, W3C access logs, request timeouts, output caching and conditional requests, request decompression, antiforgery and browser security headers, a reverse proxy with destination clusters, load balancing, health checks, session affinity, transforms, WebSocket forwarding and IConfiguration-driven routes, mDNS/Bonjour advertising and discovery, MAUI lifecycle (background/foreground, Android foreground service, network rebinding), host filtering against DNS rebinding, request localization, webhook signature verification (GitHub/Stripe/Slack/Standard Webhooks), idempotency keys, RFC 9530 content digests, 103 Early Hints, the PROXY protocol, RFC 6902 JSON Patch, API versioning with per-version OpenAPI, a Scalar API reference page, tus resumable uploads, CalDAV/CardDAV, a private NuGet feed (V3 protocol with push), a private npm registry (publish/install/dist-tags/deprecate/unpublish with npmjs.org fall-through), Dropbox-style two-way folder sync with content-defined chunking and a Shiny.Net.Http background-transfer client, automatic HTTPS via ACME (Let's Encrypt/ZeroSSL), and an in-memory test harness.
+description: Generate code using Shiny.Net.HttpServer — a dependency-light, AOT/trim-clean HTTP/1.1, HTTP/2 & HTTP/3 server that runs anywhere .NET runs, including .NET MAUI and native tvOS, where ASP.NET Core cannot. Covers routing, middleware, source-generated typed endpoints, results and JSON, content negotiation with XML/MessagePack/protobuf formatters in both directions, static files and Blazor WASM, uploads/downloads, WebSockets, SSE, sessions, OpenAPI, authentication (Basic/API key/cookie/JWT), authorization, CORS, rate limiting, IP filtering, TLS and self-signed certificates, tunnelling (relay, SSH, quick tunnels, Azure Relay, and supervised cloudflared/ngrok/tailscale agents), serving a directory over WebDAV, serving gRPC and gRPC-Web, hosting an MCP server with RFC 9728 OAuth discovery, receiving the OAuth/OIDC loopback redirect so a desktop app or CLI can sign in through the system browser (RFC 8252), health checks, OpenTelemetry-shaped metrics and tracing (requests, rate limiting, tunnels, gRPC, MCP), W3C access logs, request timeouts, output caching and conditional requests, request decompression, antiforgery and browser security headers, a reverse proxy with destination clusters, load balancing, health checks, session affinity, transforms, WebSocket forwarding and IConfiguration-driven routes, mDNS/Bonjour advertising and discovery, MAUI lifecycle (background/foreground, Android foreground service, network rebinding), host filtering against DNS rebinding, request localization, webhook signature verification (GitHub/Stripe/Slack/Standard Webhooks), idempotency keys, RFC 9530 content digests, 103 Early Hints, the PROXY protocol, RFC 6902 JSON Patch, API versioning with per-version OpenAPI, a Scalar API reference page, tus resumable uploads, CalDAV/CardDAV, a private NuGet feed (V3 protocol with push), a private npm registry (publish/install/dist-tags/deprecate/unpublish with npmjs.org fall-through), Dropbox-style two-way folder sync with content-defined chunking and a Shiny.Net.Http background-transfer client, automatic HTTPS via ACME (Let's Encrypt/ZeroSSL), and an in-memory test harness.
 auto_invoke: true
 triggers:
 - Shiny.Net.HttpServer
@@ -83,6 +83,10 @@ triggers:
 - w3c log
 - HttpServerTelemetry
 - HttpServerMetrics
+- rate limiting metrics
+- tunnel metrics
+- gRPC metrics
+- MCP metrics
 - traceparent
 - OpenTelemetry
 - UseRequestDecompression
@@ -186,21 +190,6 @@ triggers:
 - ServerSentEvents
 - Switchboard
 - Shiny.Net.HttpServer.Switchboard
-- Shiny.Net.HttpServer.Switchboard.Client
-- AddSwitchboard
-- MapSwitchboard
-- IOperator
-- CallerContext
-- LineMethod
-- NotALineMethod
-- ISwitchboardFilter
-- AddSwitchboardFilter
-- ExportContract
-- SwitchboardContractsOutputPath
-- SwitchboardLine
-- SwitchboardLineBuilder
-- SwitchboardClient
-- HangUpAsync
 - SignalR
 - hub
 - IHubContext
@@ -224,6 +213,8 @@ triggers:
 - CertificatePinning
 - ITunnelProvider
 - RunTunnelAsync
+- ServeTunnelAsync
+- TunnelMetrics
 - RelayTunnelProvider
 - RelayServer
 - TunnelSettings
@@ -570,8 +561,8 @@ Invoke this skill when the user wants to:
   authenticate to
 - Find or be found by another device on the same network without anyone typing an IP address
 - Keep an embedded server working as a phone is backgrounded, resumed, or moved between networks
-- Push to clients and let them call back, SignalR-style (a switchboard), including from a MAUI app,
-  with a .NET client that resumes after a drop
+- Push to clients and let them call back, SignalR-style — that is Universal Hubs on this server
+  (`Shiny.UniversalHubs.Http`); Switchboard was removed in 4.0
 - Report health, metrics or traces from an embedded server
 - Cache responses, honour conditional requests, bound how long a handler may take, or forward a
   route to another server
@@ -1732,101 +1723,21 @@ await registry.SendToUserAsync("ada", "your build finished");
   that lost signal — a dropped mobile connection goes quiet rather than closing. Set
   `KeepAliveInterval = null` to switch it off (do that in tests that assert on frames).
 
-## Switchboard — SignalR-style calls
+## Real-time two-way calls — use Universal Hubs (Switchboard was removed in 4.0)
 
-`Shiny.Net.HttpServer.Switchboard` (server) and `Shiny.Net.HttpServer.Switchboard.Client` (.NET
-client). **Reach for it whenever the user asks for SignalR, a hub, `IHubContext`, or "push to clients
-and let them call back"** — ASP.NET Core SignalR cannot run in MAUI, and hand-rolling SSE plus
-`IWebSocketRegistry` rebuilds half of this badly. Use raw SSE only for one-way feeds; use raw
-WebSockets only for high-rate binary traffic.
+`Shiny.Net.HttpServer.Switchboard` and `.Switchboard.Client` are **gone in 4.0**. Never generate
+`AddSwitchboard`, `MapSwitchboard`, `Switchboard<T>`, `IOperator` or `SwitchboardLineBuilder` for a 4.x
+app. When the user asks for SignalR, a hub, `IHubContext`, or "push to clients and let them call back",
+point them at **Shiny.UniversalHubs** hosted on this server (`Shiny.UniversalHubs.Http`), and use the
+`shiny-universal-hubs` skill for the code. It covers what Switchboard did (groups, users, `IHubContext`,
+client calls with an answer, resume with missed pushes replayed, exported contracts, SSE + POSTs where
+WebSockets can't go via `UseHttpSse`) and runs the same hub over Bluetooth LE, Multipeer and Nearby.
 
-Tiers: a switchboard class is **tier 3** (source-generated dispatch, like `[Route]` classes);
-`MapSwitchboard` is **tier 1**; `ISwitchboardFilter` is **tier 2** (switchboard middleware).
+Migrating an existing switchboard: switchboard → hub, line → connection, operator → `IHubContext`,
+client results → client calls, `shiny.switchboard.*` metrics → the hubs' own. Inside a hub,
+`connection.HttpContext()` is the request the connection was opened with (its `User`, headers).
 
-Vocabulary: switchboard = hub, **line** = connection (`Context.LineId`, `Clients.Line(id)`),
-**operator** = `IHubContext` (`IOperator<TBoard>` / `IOperator<TBoard, TClient>`), **hang up** = abort.
-Not wire-compatible with SignalR — never generate a SignalR client against it, or vice versa.
-
-```csharp
-using Shiny.Net.HttpServer.Switchboard;
-
-public interface IChatClient                      // what the server calls on clients
-{
-    Task MessageReceived(ChatMessage message);
-    Task<bool> ConfirmDelete(string room);          // Task<T> = a client result (server waits)
-}
-
-public class ChatBoard(IRoomStore rooms) : Switchboard<IChatClient>   // or : Switchboard (untyped)
-{
-    public override Task OnConnectedAsync() => Clients.Caller.MessageReceived(…);
-    public override Task OnDisconnectedAsync(DisconnectContext d) => …;  // d.Reason: ClientClosed/Dropped/HungUp/ServerShutdown/Faulted
-
-    public Task JoinRoom(string room) => Groups.AddToGroupAsync(Context.LineId, room);
-    public Task Send(string room, string text) => Clients.Group(room).MessageReceived(new(room, Context.UserIdentifier!, text));
-    public IReadOnlyList<RoomInfo> Rooms() => rooms.List();                                   // returns a value
-    public async IAsyncEnumerable<ChatMessage> History(string room, [EnumeratorCancellation] CancellationToken ct) { … }  // streams
-
-    [Authorize(Roles = "admin")]
-    public async Task DeleteRoom(string room)
-    {
-        if (!await Clients.Caller.ConfirmDelete(room)) throw new SwitchboardException("Cancelled");  // message reaches the client
-    }
-}
-
-builder.AddSwitchboard(o => o.ResumeWindow = TimeSpan.FromSeconds(30));
-app.MapSwitchboard<ChatBoard>("/chat").RequireAuthorization();
-
-// outside a switchboard
-public class Shipped(IOperator<ChatBoard, IChatClient> board)
-{
-    public Task Handle(Order o) => board.Clients.User(o.CustomerId).MessageReceived(…);
-}
-await board.Lines.HangUpUserAsync("mallory", "Banned");     // token dies; client does not reconnect
-```
-
-Client:
-
-```csharp
-using Shiny.Net.HttpServer.Switchboard.Client;
-
-var line = new SwitchboardLineBuilder()
-    .WithUrl("https://host/chat", o => o.AccessTokenProvider = () => GetTokenAsync())
-    .WithJson(ChatJson.Default)                 // the same JsonSerializerContext as the server
-    .WithAutomaticReconnect()
-    .Build();
-
-line.On<ChatMessage>("MessageReceived", m => …);
-line.On<string, bool>("ConfirmDelete", room => AskAsync(room));      // answers a client result
-line.Reconnected += (_, e) => { if (e.NewLine) /* rejoin groups */; };
-line.Closed += (_, e) => …;                                          // e.Reason: ClientClosed/HungUp/ServerClosed/Dropped/RetriesExhausted/Faulted
-await line.StartAsync();
-var n = await line.InvokeAsync<int>("Count");
-await foreach (var m in line.StreamAsync<ChatMessage>("History", "general")) { }
-
-// Typed client from shared contract interfaces:
-[SwitchboardClient<IChatBoard, IChatClient>] public partial class ChatBoardClient;
-// → calls as methods, IChatClient methods as events, Task<T> ones as a handler property, Register(IChatClient)
-```
-
-Rules that matter when generating code:
-- **Every argument/result type needs JSON metadata** on both sides (`[JsonSerializable]` in a context;
-  pass it to `WithJson` on the client). Primitives are built in. Never suggest reflection.
-- One instance **per call** — keep state in `Context.Items` (safe without locks while
-  `MaximumParallelInvocationsPerLine` is 1, the default) or a service, never in fields.
-- Methods are called by name: **no overloads** (SWB003); rename with `[LineMethod("x")]`, hide with
-  `[NotALineMethod]`. Parameters: JSON by position, plus `CancellationToken`, `CallerContext`,
-  `[FromServices] T`. No `IAsyncEnumerable<T>` parameters (client streaming is not supported).
-- Client results only from `Clients.Caller` / `Clients.Line(id)` (typed: `Task<T>` on a group throws
-  `NotSupportedException`). They work from inside a switchboard method — no parallelism setting needed.
-- A dropped line is resumed within `ResumeWindow` with its id, groups, `Items` and missed messages;
-  after that the client gets a **new line** (`Reconnected.NewLine`) and must rejoin groups.
-- `[Authorize]` on methods is enforced by the switchboard itself; `[AllowAnonymous]` on a method cannot
-  lift a class requirement (SWB007).
-- Contract for a client in another repo: `[ExportContract(Namespace = "X.Contracts")]` on the board
-  plus `<SwitchboardContractsOutputPath>` in the server csproj writes one self-contained file.
-- Name clash: code inside a `Shiny.Net.HttpServer.*` namespace must qualify the `Switchboard` base
-  class (CS0118). A file importing both server and client namespaces must alias `SwitchboardException`.
-- In-process only (no backplane), .NET client only (no JS client).
+Use raw SSE only for one-way feeds, and raw WebSockets only when the user owns the protocol on both ends.
 
 ## Timeouts, caching and conditional requests
 
@@ -1920,6 +1831,21 @@ builder.Services.AddOpenTelemetry()
 - `ContinueIncomingTrace` is on by default and should be **turned off for a tunnelled server**: a
   caller who picks the trace id can graft spans onto someone else's trace.
 - `RecordUrl` is off: paths carry identifiers and query strings carry secrets.
+- Feature packages report on the **same meter**, so the one `AddMeter(HttpServerTelemetry.MeterName)`
+  covers them — never tell the user to subscribe to a per-package meter:
+  - rate limiting: `shiny.rate_limiting.requests` (`shiny.rate_limiting.policy`, `shiny.rate_limiting.result`
+    = acquired/rejected), `.active_request_leases`, `.request_lease.duration`, `.partitions` (watch this one
+    on an internet-facing server partitioned by IP).
+  - tunnels: `shiny.tunnel.connections` / `.connections.active` / `.connection.duration`,
+    `shiny.tunnel.link.drops`, `shiny.tunnel.link.reconnects` (`outcome`), tagged `shiny.tunnel.provider`;
+    a `RelayServer` adds `shiny.relay.tunnels.active` / `.tunnels.closed` / `.registrations.rejected` /
+    `.streams.active` / `.streams.rejected`.
+  - gRPC: `rpc.server.call.duration` (`rpc.service`, `rpc.method`, `rpc.grpc.status_code`),
+    `shiny.grpc.server.active_calls`, and a `{service}/{method}` span per call.
+  - MCP: `shiny.mcp.sessions.active` / `.opened` / `.closed` (`reason`), `shiny.mcp.requests.rejected`
+    (`reason`). Per-tool spans and durations are the MCP SDK's: also add
+    `.AddSource("Experimental.ModelContextProtocol")` and `.AddMeter("Experimental.ModelContextProtocol")`.
+  - ACME and the reverse proxy: see their sections.
 
 ### W3C access logs
 
@@ -2129,7 +2055,18 @@ builder.AddSshTunnel(o =>
 
 // Any provider, manually
 await app.RunTunnelAsync(provider, logger, ct);
+
+// Already bound it yourself (so a bad address or a refused registration throws here): serve and drain,
+// then unbind it yourself
+await provider.BindAsync(ct);
+await app.ServeTunnelAsync(provider, logger, ct);
 ```
+
+- `RunTunnelAsync` / `ServeTunnelAsync` sit underneath all four tiers, like any listener.
+- Every provider's connections, link drops and reconnects are on the server meter (`shiny.tunnel.*`,
+  see Diagnostics). A custom `ITunnelProvider` gets the connection metrics from `RunTunnelAsync` /
+  `ServeTunnelAsync`; have it call `TunnelMetrics.LinkDropped(Name)` and
+  `TunnelMetrics.LinkReconnected(Name, succeeded)` around its own reconnect loop, once per outage.
 
 - `QuickTunnel` is `INotifyPropertyChanged` — **bind** to `PublicUrl`, never read it once: a free
   tunnel reassigns the address on every reconnect. Its events fire on a background thread; marshal to
@@ -2603,12 +2540,6 @@ anything about how the OS frames bytes.
 | SWS011 | `IHttpEndpoint` without a verb attribute on the class |
 | SWS030 | Invalid API version in `[ApiVersion]` / `[MapToApiVersion]` |
 | SWS031 | **Warning** — `[MapToApiVersion]` names a version the class never declares |
-| SWB001–SWB006 | Switchboard can't be dispatched: generic/inaccessible class, no constructor, duplicate method name, unbindable parameter, unsupported return, generic method |
-| SWB007 | **Warning** — `[AllowAnonymous]` on a method of an `[Authorize]` switchboard has no effect |
-| SWB008 | `TClient` interface member that can't be called on a client (non-method, non-`Task` return) |
-| SWB009 | **Warning** — a contract interface method clients can't call under its name |
-| SWB010 | **Warning** — a type `[ExportContract]` can't include |
-| SWBC001–SWBC003 | Typed client (`[SwitchboardClient<,>]`): class not partial/top-level, unsupported member, name collision |
 
 The generator also emits metadata for `[RequestTimeout]`, `[DisableRequestTimeout]`, `[OutputCache]`,
 `[NoOutputCache]`, `[ValidateAntiforgery]`, `[DisableAntiforgery]`, `[Idempotent]`, `[DisableIdempotency]`,
